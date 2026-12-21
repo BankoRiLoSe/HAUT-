@@ -1,0 +1,9 @@
+# 第三方参考仓库（各含独立 .git，保留在本地参考，不随业务仓提交）
+/references/
+
+# 开发构建产物与缓存
+dev/out/
+dev/dist/
+__pycache__/
+*.pyc
+~$*
