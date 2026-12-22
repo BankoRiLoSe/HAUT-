@@ -12,6 +12,8 @@ from zipfile import BadZipFile, ZipFile
 SCRIPTS = Path(__file__).resolve().parents[1] / "haut-report-assistant" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import docx_reader as reader
+import read as read_tool
+import read_detail as detail_tool
 
 NS = (
     f'xmlns:w="{reader.W}" xmlns:r="{reader.R_NS}" xmlns:mc="{reader.MC_NS}" '
@@ -55,41 +57,42 @@ class Views(DocxCase):
         styles = f"""<w:styles {NS}><w:style w:styleId="Normal"><w:rPr><w:sz w:val="24"/></w:rPr></w:style></w:styles>"""
         other = """<w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>乙</w:t></w:r></w:p>"""
         path = self.docx(p("甲") + other, {reader.STYLES: styles})
-        result = reader.read(path)
+        result = read_tool.read(path)
         self.assertEqual([o["format_id"] for o in result["objects"]], ["f1", "f1"])
         self.assertEqual(result["formats"]["f1"]["count"], 2)
         self.assertNotIn("runs", result["objects"][0])
-        detail = reader.read_detail(path, ["p:1", "p:2"])
+        detail = detail_tool.read_detail(path, ["p:1", "p:2"])
         self.assertEqual([o["runs"][0]["sources"]["size_pt"]["origin"] for o in detail["objects"]],
                          ["style:Normal", "direct"])
 
     def test_no_ids(self):
         with self.assertRaises(ValueError):
-            reader.read_detail(self.docx(p("样例")), [])
+            detail_tool.read_detail(self.docx(p("样例")), [])
 
     def test_unknown(self):
         with self.assertRaisesRegex(ValueError, "p:99"):
-            reader.read_detail(self.docx(p("样例")), ["p:99"])
+            detail_tool.read_detail(self.docx(p("样例")), ["p:99"])
 
     def test_preview(self):
         text = "甲" * 100
         path = self.docx(p(text) + f"""<w:p><w:r><w:t>{text}</w:t></w:r><w:r>
             <w:rPr><w:sz w:val="24"/></w:rPr><w:t>乙</w:t></w:r></w:p>""")
-        result = reader.read(path)
+        result = read_tool.read(path)
         first, second = result["objects"]
         self.assertFalse(first["truncated"])
         self.assertEqual((second["text"], second["total_chars"], second["truncated"]), (text, 101, True))
         self.assertEqual(result["formats"][second["format_id"]]["size_pt"], "mixed")
-        self.assertEqual(reader.read(path, "spec")["objects"][1]["text"], text + "乙")
-        self.assertEqual(reader.read_detail(path, ["p:2"])["objects"][0]["text"], text + "乙")
+        self.assertEqual(read_tool.read(path, "spec")["objects"][1]["text"], text + "乙")
+        self.assertEqual(detail_tool.read_detail(path, ["p:2"])["objects"][0]["text"], text + "乙")
 
     def test_order(self):
         path = self.docx(p("长" * 500) + p("丙"))
         with patch.object(reader, "read_docx", wraps=reader.read_docx) as parse:
-            detail = reader.read_detail(path, ["p:2", "p:1", "p:2"])
+            detail = detail_tool.read_detail(path, ["p:2", "p:1", "p:2"])
             self.assertEqual(parse.call_count, 1)
         self.assertEqual([o["id"] for o in detail["objects"]], ["p:2", "p:1"])
-        self.assertEqual(len(reader.read_docx(path)["blocks"][0]["text"]), 400)
+        self.assertEqual(len(detail["objects"][1]["text"]), 500)
+        self.assertEqual(len(read_tool.read(path)["objects"][0]["text"]), 100)
 
 
 class Runs(DocxCase):
@@ -239,27 +242,32 @@ def relationships(*entries):
 class Status(DocxCase):
     image = '<w:p><w:r><w:drawing><wp:inline><a:blip r:embed="I"/></wp:inline></w:drawing></w:r></w:p>'
 
-    def cli(self, path, code, *args):
-        proc = subprocess.run([sys.executable, str(SCRIPTS / 'docx_reader.py'), str(path), *args],
+    def cli(self, script, path, code, *args):
+        proc = subprocess.run([sys.executable, str(SCRIPTS / script), str(path), *args],
                               capture_output=True)
         self.assertEqual(proc.returncode, code, proc.stderr.decode('utf-8', errors='replace'))
         return json.loads(proc.stdout.decode('utf-8'))
 
     def test_valid(self):
         path = self.docx(p('正文'))
-        legacy = self.cli(path, 0)
-        self.assertEqual(set(legacy), {'meta', 'blocks', 'comments', 'tables', 'sections'})
-        self.assertEqual(legacy['meta']['status'], 'success')
-        result = self.cli(path, 0, '--view', 'compact')
+        result = self.cli('read.py', path, 0)
         self.assertEqual((result['status'], result['objects'][0]['text']), ('success', '正文'))
-        error = self.cli(path, 1, '--view', 'detail', '--ids', 'p:99')
+        detail = self.cli('read_detail.py', path, 0, '--ids', 'p:1')
+        self.assertEqual((detail['status'], detail['objects'][0]['text']), ('success', '正文'))
+        error = self.cli('read_detail.py', path, 1, '--ids', 'p:99')
         self.assertEqual(error['status'], 'failed')
         self.assertIn('p:99', error['warnings'][0]['reason'])
+        missing_ids = subprocess.run([sys.executable, str(SCRIPTS / 'read_detail.py'), str(path)],
+                                     capture_output=True)
+        self.assertEqual(missing_ids.returncode, 2)
+        empty_ids = subprocess.run([sys.executable, str(SCRIPTS / 'read_detail.py'), str(path), '--ids', 'p:1, '],
+                                   capture_output=True)
+        self.assertEqual(empty_ids.returncode, 2)
 
     def test_empty_image(self):
-        self.assertEqual(reader.read(self.docx(''))['status'], 'success')
+        self.assertEqual(read_tool.read(self.docx(''))['status'], 'success')
         parts = {reader.DOC_RELS: relationships(('I', 'image', 'media/a.png')), 'word/media/a.png': b'png'}
-        result = reader.read(self.docx(self.image, parts))
+        result = read_tool.read(self.docx(self.image, parts))
         self.assertEqual(result['status'], 'success')
         self.assertEqual(result['summary']['counts']['image'], 1)
 
@@ -273,14 +281,15 @@ class Status(DocxCase):
             with self.subTest(path=path):
                 with self.assertRaises(exc):
                     reader.read_docx(path)
-                for result in (reader.read(path), reader.read_detail(path, ['p:1']),
-                               self.cli(path, 1, '--view', 'compact'), self.cli(path, 1)['meta']):
+                for result in (read_tool.read(path), detail_tool.read_detail(path, ['p:1']),
+                               self.cli('read.py', path, 1),
+                               self.cli('read_detail.py', path, 1, '--ids', 'p:1')):
                     self.assertEqual(result['status'], 'failed')
                     self.assertTrue(result['warnings'][0]['reason'])
 
     def test_partial(self):
         path = self.docx(p('可靠') + '<w:p><w:r><w:object><x:ole/></w:object></w:r></w:p>')
-        result = self.cli(path, 2, '--view', 'compact')
+        result = self.cli('read.py', path, 2)
         self.assertEqual(result['status'], 'partial')
         first, affected = result['objects']
         self.assertEqual(first['text'], '可靠')
@@ -289,8 +298,8 @@ class Status(DocxCase):
         warning = result['warnings'][0]
         self.assertEqual(warning['location']['id'], 'p:2')
         self.assertTrue(warning['code'] and warning['reason'] and affected['protection'])
-        self.assertEqual(reader.read_detail(path, ['p:1'])['status'], 'partial')
-        self.assertEqual(self.cli(path, 2)['meta']['status'], 'partial')
+        self.assertEqual(detail_tool.read_detail(path, ['p:1'])['status'], 'partial')
+        self.assertEqual(self.cli('read_detail.py', path, 2, '--ids', 'p:1')['status'], 'partial')
 
     def test_lost_body(self):
         body = (f'<x:wrapper>{p("遗漏")}</x:wrapper>'
@@ -298,11 +307,11 @@ class Status(DocxCase):
         parts = {reader.DOC_RELS: relationships(('F', 'footer', 'f.xml')),
                  'word/f.xml': f'<w:ftr {NS}>{p("页脚")}</w:ftr>'}
         path = self.docx(body, parts)
-        result = self.cli(path, 1, '--view', 'compact')
+        result = self.cli('read.py', path, 1)
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(result['warnings'][0]['location']['part'], reader.MAIN)
-        self.assertEqual(reader.read_detail(path, ['ftr:1/p:1'])['status'], 'failed')
-        self.assertEqual(reader.read(self.docx(p('保留') + body, parts))['status'], 'partial')
+        self.assertEqual(self.cli('read_detail.py', path, 1, '--ids', 'ftr:1/p:1')['status'], 'failed')
+        self.assertEqual(read_tool.read(self.docx(p('保留') + body, parts))['status'], 'partial')
 
     def test_missing_references(self):
         body = (p('安全') + self.image + '<w:p><w:r><w:commentReference w:id="4"/></w:r></w:p>'
@@ -319,7 +328,7 @@ class Status(DocxCase):
                 '<w:r><w:fldChar w:fldCharType="end"/><w:drawing/></w:r></w:p>'
                 f'<mc:AlternateContent><mc:Choice Requires="x"><x:omit>{p("忽略")}</x:omit></mc:Choice>'
                 f'<mc:Fallback>{sdt(p("后备"))}</mc:Fallback></mc:AlternateContent>')
-        result = reader.read(self.docx(body))
+        result = read_tool.read(self.docx(body))
         self.assertEqual(result['status'], 'success')
         self.assertTrue(result['warnings'])
         self.assertEqual([o['text'] for o in result['objects']], ['保留', '2', '后备'])
@@ -328,7 +337,7 @@ class Status(DocxCase):
     def test_unknown(self):
         for content in ('<x:opaque/>', '<w:unknown/>', '<w:drawing><a:graphic><x:chart/></a:graphic></w:drawing>'):
             with self.subTest(content=content):
-                result = reader.read(self.docx(p('可靠') + f'<w:p><w:r>{content}</w:r></w:p>'))
+                result = read_tool.read(self.docx(p('可靠') + f'<w:p><w:r>{content}</w:r></w:p>'))
                 self.assertEqual(result['status'], 'partial')
                 self.assertFalse(result['objects'][1]['writable'])
 

@@ -19,6 +19,8 @@ EXPECTED_FILES = {
     "references/demo.json",
     "references/format-guide.md",
     "scripts/docx_reader.py",
+    "scripts/read.py",
+    "scripts/read_detail.py",
     "scripts/rules.py",
     "scripts/report.py",
 }
@@ -27,7 +29,7 @@ EXPECTED_FILES = {
 class TestToolsPack(unittest.TestCase):
     def test_files_manifest_exact(self):
         self.assertEqual(set(tools.FILES), EXPECTED_FILES)
-        self.assertEqual(len(tools.FILES), 7)
+        self.assertEqual(len(tools.FILES), 9)
 
     def test_pack_aborts_when_tests_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -175,10 +177,8 @@ class TestToolsPack(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(extract_dir / "scripts" / "docx_reader.py"),
+                    str(extract_dir / "scripts" / "read.py"),
                     str(extract_dir / "assets" / "demo.docx"),
-                    "--view",
-                    "compact",
                 ],
                 cwd=str(other_cwd),
                 capture_output=True,
@@ -202,10 +202,8 @@ class TestToolsPack(unittest.TestCase):
             compact_proc = subprocess.run(
                 [
                     sys.executable,
-                    str(extract_dir / "scripts" / "docx_reader.py"),
+                    str(extract_dir / "scripts" / "read.py"),
                     str(extract_dir / "assets" / "demo.docx"),
-                    "--view",
-                    "compact",
                 ],
                 cwd=str(other_cwd),
                 capture_output=True,
@@ -220,10 +218,8 @@ class TestToolsPack(unittest.TestCase):
             detail_proc = subprocess.run(
                 [
                     sys.executable,
-                    str(extract_dir / "scripts" / "docx_reader.py"),
+                    str(extract_dir / "scripts" / "read_detail.py"),
                     str(extract_dir / "assets" / "demo.docx"),
-                    "--view",
-                    "detail",
                     "--ids",
                     target_id,
                 ],
@@ -248,15 +244,17 @@ class TestToolsPack(unittest.TestCase):
             _, extract_dir, other_cwd = self._pack_and_extract(tmp)
             demo_path = extract_dir / "assets" / "demo.docx"
             before_bytes = demo_path.read_bytes()
-            before_files = sorted(str(p.relative_to(extract_dir)) for p in extract_dir.rglob("*"))
+            before_files = sorted(
+                str(p.relative_to(extract_dir))
+                for p in extract_dir.rglob("*")
+                if "__pycache__" not in p.parts
+            )
 
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(extract_dir / "scripts" / "docx_reader.py"),
+                    str(extract_dir / "scripts" / "read_detail.py"),
                     str(demo_path),
-                    "--view",
-                    "detail",
                     "--ids",
                     "p:99999",
                 ],
@@ -270,7 +268,11 @@ class TestToolsPack(unittest.TestCase):
             payload = json.loads(proc.stdout)
             self.assertEqual(payload["status"], "failed")
             self.assertEqual(demo_path.read_bytes(), before_bytes)
-            after_files = sorted(str(p.relative_to(extract_dir)) for p in extract_dir.rglob("*"))
+            after_files = sorted(
+                str(p.relative_to(extract_dir))
+                for p in extract_dir.rglob("*")
+                if "__pycache__" not in p.parts
+            )
             self.assertEqual(after_files, before_files)
             self.assertEqual(list(other_cwd.iterdir()), [])
 
@@ -280,8 +282,10 @@ class TestToolsPack(unittest.TestCase):
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(extract_dir / "scripts" / "docx_reader.py"),
+                    str(extract_dir / "scripts" / "read.py"),
                     str(extract_dir / "assets" / "demo.docx"),
+                    "--mode",
+                    "spec",
                 ],
                 cwd=str(other_cwd),
                 capture_output=True,
@@ -291,8 +295,8 @@ class TestToolsPack(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             payload = json.loads(proc.stdout)
-            self.assertEqual(set(payload.keys()), {"blocks", "tables", "comments", "sections", "meta"})
-            self.assertEqual(payload["meta"]["status"], "success")
+            self.assertEqual(payload["status"], "success")
+            self.assertTrue(all(not o.get("truncated") for o in payload["objects"] if o.get("type") == "paragraph"))
 
             demo_proc = subprocess.run(
                 [
@@ -327,7 +331,7 @@ class TestToolsPack(unittest.TestCase):
             with ZipFile(pkg) as z:
                 self.assertIsNone(z.testzip())
                 names = z.namelist()
-                self.assertEqual(len(names), 7)
+                self.assertEqual(len(names), 9)
                 self.assertEqual(set(names), EXPECTED_FILES)
             extracted = {
                 p.relative_to(extract_dir).as_posix()

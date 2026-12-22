@@ -869,19 +869,20 @@ class TestDocxReaderTask2(unittest.TestCase):
             self.assertEqual(chunks[i]["meta"]["chunk_index"], i)
             self.assertEqual(chunks[i]["meta"]["chunk_count"], len(chunks))
 
-        # CLI check: valid UTF-8 JSON output in spec mode
+        # CLI check: valid UTF-8 JSON output via read.py in spec mode
         proc = subprocess.run(
-            [sys.executable, str(SCRIPTS / "docx_reader.py"), str(path), "--mode", "spec"],
+            [sys.executable, str(SCRIPTS / "read.py"), str(path), "--mode", "spec"],
             capture_output=True,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", errors="replace"))
         stdout_text = proc.stdout.decode("utf-8")
         cli_doc = json.loads(stdout_text)
-        self.assertEqual(set(cli_doc.keys()), {"blocks", "tables", "comments", "sections", "meta"})
-        self.assertEqual(cli_doc["meta"]["mode"], "spec")
-        self.assertEqual(len(cli_doc["blocks"][-1]["text"]), 600)
-        self.assertFalse(cli_doc["blocks"][-1]["truncated"])
+        self.assertEqual(cli_doc["status"], "success")
+        self.assertIn("formats", cli_doc)
+        para_objs = [o for o in cli_doc["objects"] if o["type"] == "paragraph"]
+        self.assertEqual(len(para_objs[-1]["text"]), 600)
+        self.assertFalse(para_objs[-1]["truncated"])
 
     def test_word_convert_script_disables_macros(self):
         fake_proc = mock.Mock(returncode=0, stderr="", stdout="")
