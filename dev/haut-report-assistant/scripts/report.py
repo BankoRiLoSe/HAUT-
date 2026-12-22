@@ -89,6 +89,12 @@ RENDER_REVIEW_CONSTRAINT_KEYS = (
 
 _HEADING_OBJECT_IDS = ("heading_1", "heading_2", "heading_3", "heading_4")
 _PROTECTED_BLANK_TAG_SET = frozenset(PROTECTED_BLANK_TAGS)
+_SUPPORTED_CORE_FORMAT_KEYS = frozenset(P0_KEYS) | frozenset(P1_PAGINATION_KEYS)
+_DISABLED_FALSE_CONSTRAINT_KEYS = (
+    frozenset({"number_pattern", "caption_position", "toc_entry", "extra_blank_lines"})
+    | frozenset(RENDER_REVIEW_CONSTRAINT_KEYS)
+)
+_NO_EFFECTIVE_RULES_SCOPE = "无生效检查规则（未配置、缺少依据、存在冲突或暂不支持自动检查）"
 _NUMBER_TITLE_RES = (
     re.compile(r"^(?P<num>第[一二三四五六七八九十百零\d]+[章节篇部分])(?P<gap>[\s\u3000]*)(?P<title>\S.*)$"),
     re.compile(r"^(?P<num>\d+(?:\.\d+)*\.?)(?P<gap>[\s\u3000]*)(?P<title>[^\d.\s\u3000].*)$"),
@@ -228,8 +234,7 @@ def parse_xml(raw):
     return minidom.parseString(raw).documentElement
 
 
-def get_rules(path):
-    rule = json.loads(path.read_text(encoding="utf-8-sig"))
+def _validate_v1_rule(rule: Any) -> dict[str, Any]:
     if not isinstance(rule, dict) or set(rule) != {"source", "size_pt"}:
         raise ValueError("本版规则只接受 source 和 size_pt 两个字段")
     size = rule.get("size_pt")
@@ -238,6 +243,11 @@ def get_rules(path):
     if type(size) not in (int, float) or not 1 <= size <= 1638 or size * 2 % 1:
         raise ValueError("size_pt 应为 1 至 1638 之间的整数或半磅数值")
     return rule
+
+
+def get_rules(path):
+    rule = json.loads(path.read_text(encoding="utf-8-sig"))
+    return _validate_v1_rule(rule)
 
 
 def inherited_size(style):
@@ -728,6 +738,10 @@ def _find_evidence(
         and ev.get("section") == section
         and ev.get("key") == key
         and ev.get("overridden_by") is None
+        and isinstance(ev.get("source"), str)
+        and ev["source"].strip()
+        and isinstance(ev.get("locator"), str)
+        and ev["locator"].strip()
     ]
     if not matches:
         return None
@@ -871,7 +885,7 @@ def _parse_gap_expected(exp: Any) -> tuple[str, int | None]:
             raise ValueError(f"number_title_gap 不能为负数: {exp!r}")
         return ("none", 0) if exp == 0 else ("space", exp)
     if isinstance(exp, str):
-        low = exp.strip().lower()
+        low = exp if exp in (" ", "  ", "\t") else exp.strip().lower()
         if low in ("none", "0", "无"):
             return ("none", 0)
         if low in ("tab", "制表符", "\t"):
@@ -888,18 +902,16 @@ def _parse_gap_expected(exp: Any) -> tuple[str, int | None]:
     if isinstance(exp, dict):
         gtype = str(exp.get("type") or exp.get("kind") or exp.get("mode") or "space").strip().lower()
         count = exp.get("count") if "count" in exp else exp.get("spaces")
+        if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
+            raise ValueError(f"number_title_gap 数量必须是非负整数: {exp!r}")
         if gtype in ("none", "无") or count == 0:
             return ("none", 0)
         if gtype in ("tab", "制表符"):
-            if count is not None and (isinstance(count, bool) or not isinstance(count, int) or count < 0):
-                raise ValueError(f"number_title_gap 数量必须是非负整数: {exp!r}")
             return ("tab", 1 if count is None else count)
         if gtype in ("whitespace", "any_space", "空白"):
             return ("any_ws", None)
         if count is None:
             return ("space", 1)
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            raise ValueError(f"number_title_gap 数量必须是非负整数: {exp!r}")
         return ("space", count)
     raise ValueError(f"number_title_gap 格式非法: {exp!r}")
 
@@ -977,12 +989,48 @@ def _collect_body_sequence(doc_el: Any) -> list[dict[str, Any]]:
     return seq
 
 
+def _is_supported_rule(object_id: str, section: str, key: str) -> bool:
+    if object_id == "document":
+        return section == "constraints" and key == "extra_blank_lines"
+    if object_id not in rules_mod.CORE_OBJECTS:
+        return False
+    if section == "format":
+        return key in _SUPPORTED_CORE_FORMAT_KEYS
+    if section == "constraints":
+        if key == "caption_position":
+            return object_id in ("figure_caption", "table_caption")
+        if key == "toc_entry":
+            return object_id == "toc_body" or object_id in _HEADING_OBJECT_IDS
+        return key in ("number_pattern", "number_title_gap") or key in RENDER_REVIEW_CONSTRAINT_KEYS
+    return False
+
+
+def _is_rule_active(
+    object_id: str,
+    section: str,
+    key: str,
+    value: Any,
+    toc_disabled: bool = False,
+) -> bool:
+    if not _is_supported_rule(object_id, section, key):
+        return False
+    if section == "constraints" and key in _DISABLED_FALSE_CONSTRAINT_KEYS and value is False:
+        return False
+    if section == "constraints" and key == "toc_entry" and toc_disabled:
+        return False
+    return True
+
+
 def _check_blank_paragraphs(
     body_seq: list[dict[str, Any]],
     effective_targets: dict[str, str],
+    evidence: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     blank_issues: list[dict[str, Any]] = []
     plain_run: list[dict[str, Any]] = []
+
+    def _ev_copy() -> dict[str, Any] | None:
+        return dict(evidence) if evidence is not None else None
 
     def _flush_plain_run() -> None:
         if len(plain_run) >= 2:
@@ -1004,7 +1052,7 @@ def _check_blank_paragraphs(
                     "status": "different",
                     "reason": "consecutive_blank_paragraphs",
                     "preview": "",
-                    "evidence": None,
+                    "evidence": _ev_copy(),
                 })
         plain_run.clear()
 
@@ -1031,7 +1079,7 @@ def _check_blank_paragraphs(
                 "status": "protected_blank",
                 "reason": "contains_protected_structure",
                 "preview": "",
-                "evidence": None,
+                "evidence": _ev_copy(),
             })
         elif not item.get("writable", True):
             _flush_plain_run()
@@ -1049,7 +1097,13 @@ def check_v2(
     """按 v0.2 规则与节点映射执行 P0/P1 全属性检查与渲染复核标注（只读，不修改原件）。"""
     if not isinstance(rules_doc, dict):
         raise ValueError("rules_doc 必须是字典")
-    validated_rules = rules_mod._validate_v2_doc(rules_doc)
+    prepared = rules_mod.prepare_rules(rules_doc)
+    effective_rules = prepared["effective"]
+    objects_cfg = effective_rules["objects"]
+    evidences = effective_rules["evidences"]
+    conflicts = effective_rules["conflicts"]
+    rule_diagnostics = prepared["diagnostics"]
+
     clean_targets = _validate_targets(targets)
     parsed = _read_docx_bytes(raw, mode="spec")
     meta = parsed.get("meta") or {}
@@ -1076,16 +1130,63 @@ def check_v2(
 
     issues: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    evidences = validated_rules["evidences"]
-    objects_cfg = validated_rules["objects"]
+
+    unchecked_rules: list[dict[str, Any]] = []
+    seen_unchecked: set[tuple[str, str]] = set()
+    for diag in rule_diagnostics:
+        item = dict(diag)
+        dedup_key = (item.get("path", ""), item.get("reason", ""))
+        if dedup_key not in seen_unchecked:
+            seen_unchecked.add(dedup_key)
+            unchecked_rules.append(item)
+
+    for object_id, sections in objects_cfg.items():
+        for section, props in sections.items():
+            for key in props:
+                if _is_supported_rule(object_id, section, key):
+                    continue
+                path = f"{object_id}.{section}.{key}"
+                if object_id in rules_mod.PROTECTED_READONLY_OBJECTS:
+                    detail = f"只读保护对象 {object_id} 的字段 {path} 暂不支持自动检查与修改，已跳过"
+                elif object_id in rules_mod.RECOGNIZE_ONLY_OBJECTS:
+                    detail = f"仅识别对象 {object_id} 的字段 {path} 暂不支持自动检查与修改，已跳过"
+                else:
+                    detail = f"字段 {path} 暂未实现自动检查，已跳过"
+                dedup_key = (path, "unsupported_check")
+                if dedup_key not in seen_unchecked:
+                    seen_unchecked.add(dedup_key)
+                    unchecked_rules.append({
+                        "path": path,
+                        "object_id": object_id,
+                        "section": section,
+                        "key": key,
+                        "reason": "unsupported_check",
+                        "detail": detail,
+                    })
+
+    toc_cfg_val = ((objects_cfg.get("toc_body") or {}).get("constraints") or {}).get("toc_entry")
+    toc_disabled = toc_cfg_val is False
+    effective_rule_count = sum(
+        1
+        for object_id, sections in objects_cfg.items()
+        for section, props in sections.items()
+        for key, val in props.items()
+        if _is_rule_active(object_id, section, key, val, toc_disabled=toc_disabled)
+    )
 
     if clean_targets is not None:
         scope = "按 targets 映射检查指定节点"
         effective_targets = clean_targets
     else:
-        scope = "未提供 targets，回退检查主文档默认样式非空正文段落"
+        body_cfg = objects_cfg.get("body") or {}
+        has_body_rules = any(
+            _is_rule_active("body", sec, k, v, toc_disabled=toc_disabled)
+            for sec, props in body_cfg.items()
+            for k, v in props.items()
+        )
         effective_targets = {}
-        if "body" in objects_cfg:
+        if has_body_rules:
+            scope = "未提供 targets，回退检查主文档默认样式非空正文段落"
             default_style_ids = {"", "Normal"}
             if styles_el is not None:
                 st_idx, _, _ = docx_reader._build_style_index(styles_el)
@@ -1108,6 +1209,8 @@ def check_v2(
                     skipped.append({"node_id": nid, "reason": "非默认正文样式、标题或编号"})
                     continue
                 effective_targets[nid] = "body"
+        else:
+            scope = "未提供 targets，仅按已启用的文档级规则检查"
 
     toc_nodes: list[str] = []
     heading_nodes: list[str] = []
@@ -1244,7 +1347,7 @@ def check_v2(
         text_stripped = text_with_tabs.strip()
         has_auto_num = (block.get("style") or {}).get("num_info") is not None
 
-        if "number_pattern" in constraints:
+        if "number_pattern" in constraints and constraints["number_pattern"] is not False:
             raw_pat = constraints["number_pattern"]
             if isinstance(raw_pat, str):
                 pat_str = raw_pat
@@ -1332,10 +1435,10 @@ def check_v2(
                 nt_entry["reason"] = nt_reason
             _append_issue(nt_entry)
 
-        # P1 图题/表题相对顺序核验（只读报告）
-        if object_id in ("figure_caption", "table_caption"):
-            raw_cap_pos = constraints.get("caption_position")
-            if raw_cap_pos is not False:
+        # P1 图题/表题相对顺序核验（只读报告，仅在显式配置 caption_position 时执行）
+        if object_id in ("figure_caption", "table_caption") and "caption_position" in constraints:
+            raw_cap_pos = constraints["caption_position"]
+            if raw_cap_pos is not False and raw_cap_pos is not None:
                 default_pos = "below" if object_id == "figure_caption" else "above"
                 exp_pos = _normalize_caption_position_expected(raw_cap_pos, default_pos)
                 b_idx = body_idx_by_id.get(node_id)
@@ -1437,9 +1540,9 @@ def check_v2(
                         cap_entry["reason"] = c_reason
                 _append_issue(cap_entry)
 
-        # 依赖真实渲染的版式约束：一律标为 needs_render_review，严禁计入 match
+        # 依赖真实渲染的版式约束：仅在显式设为 True 时标为 needs_render_review，严禁计入 match
         for key in RENDER_REVIEW_CONSTRAINT_KEYS:
-            if key in constraints:
+            if constraints.get(key) is True:
                 _append_issue({
                     "node_id": node_id,
                     "object_id": object_id,
@@ -1447,7 +1550,7 @@ def check_v2(
                     "key": key,
                     "action": None,
                     "actual": None,
-                    "expected": constraints[key],
+                    "expected": True,
                     "status": "needs_render_review",
                     "reason": "requires_rendered_layout_review",
                     "preview": preview,
@@ -1456,6 +1559,7 @@ def check_v2(
 
         if (
             fmt.get("page_break_before") is True
+            and constraints.get("starts_new_page") is not False
             and (node_id, "starts_new_page") not in emitted_keys
         ):
             _append_issue({
@@ -1469,104 +1573,141 @@ def check_v2(
                 "status": "needs_render_review",
                 "reason": "requires_rendered_layout_review",
                 "preview": preview,
-                "evidence": None,
+                "evidence": _find_evidence(evidences, object_id, "format", "page_break_before"),
             })
 
-    # P1 目录条目与正文标题文字对应核验（只读报告，绝不自动重建 TOC 域）
-    toc_cfg_val = ((objects_cfg.get("toc_body") or {}).get("constraints") or {}).get("toc_entry")
-    any_heading_toc_cfg = any(
-        ((objects_cfg.get(hid) or {}).get("constraints") or {}).get("toc_entry")
-        for hid in _HEADING_OBJECT_IDS
+    # P1 目录条目与正文标题文字对应核验（只读报告，显式配置驱动，绝不自动重建 TOC 域）
+    if not toc_disabled:
+        check_toc_entries = (toc_cfg_val is True) and bool(toc_nodes)
+        enabled_heading_objs = {
+            hid
+            for hid in _HEADING_OBJECT_IDS
+            if ((objects_cfg.get(hid) or {}).get("constraints") or {}).get("toc_entry") is True
+        }
+        check_headings_in_toc = bool(enabled_heading_objs) and bool(toc_nodes)
+        if check_toc_entries or check_headings_in_toc:
+            heading_norm_texts: list[str] = []
+            heading_by_norm: dict[str, list[str]] = {}
+            if check_toc_entries:
+                for hid in heading_nodes:
+                    h_el = node_map.get(hid)
+                    h_raw = (
+                        _extract_paragraph_text_with_tabs(h_el)
+                        if h_el is not None
+                        else (block_by_id[hid].get("text") or "")
+                    )
+                    h_norm = _normalize_heading_text(h_raw)
+                    heading_norm_texts.append(h_norm)
+                    heading_by_norm.setdefault(h_norm, []).append(hid)
+
+            toc_norm_set: set[str] = set()
+            for tid in toc_nodes:
+                t_block = block_by_id[tid]
+                t_el = node_map.get(tid)
+                t_raw = (
+                    _extract_paragraph_text_with_tabs(t_el)
+                    if t_el is not None
+                    else (t_block.get("text") or "")
+                )
+                t_norm = _normalize_toc_entry_text(t_raw)
+                toc_preview = t_raw.strip()[:48]
+                if not t_norm and (t_block.get("flags") or {}).get("has_field"):
+                    if check_toc_entries:
+                        _append_issue({
+                            "node_id": tid,
+                            "object_id": "toc_body",
+                            "section": "constraints",
+                            "key": "toc_entry",
+                            "action": None,
+                            "actual": t_raw.strip(),
+                            "expected": heading_norm_texts,
+                            "status": "needs_confirm",
+                            "reason": "toc_field_not_updated",
+                            "preview": toc_preview,
+                            "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
+                        })
+                    continue
+                toc_norm_set.add(t_norm)
+                if check_toc_entries:
+                    if t_norm in heading_by_norm:
+                        _append_issue({
+                            "node_id": tid,
+                            "object_id": "toc_body",
+                            "section": "constraints",
+                            "key": "toc_entry",
+                            "action": None,
+                            "actual": t_norm,
+                            "expected": t_norm,
+                            "status": "match",
+                            "preview": toc_preview,
+                            "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
+                        })
+                    else:
+                        _append_issue({
+                            "node_id": tid,
+                            "object_id": "toc_body",
+                            "section": "constraints",
+                            "key": "toc_entry",
+                            "action": None,
+                            "actual": t_norm,
+                            "expected": heading_norm_texts,
+                            "status": "different",
+                            "reason": "toc_entry_mismatch",
+                            "preview": toc_preview,
+                            "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
+                        })
+
+            if check_headings_in_toc:
+                for hid in heading_nodes:
+                    h_obj = effective_targets[hid]
+                    if h_obj in enabled_heading_objs:
+                        h_el = node_map.get(hid)
+                        h_raw = (
+                            _extract_paragraph_text_with_tabs(h_el)
+                            if h_el is not None
+                            else (block_by_id[hid].get("text") or "")
+                        )
+                        h_norm = _normalize_heading_text(h_raw)
+                        if h_norm not in toc_norm_set and (hid, "toc_entry") not in emitted_keys:
+                            _append_issue({
+                                "node_id": hid,
+                                "object_id": h_obj,
+                                "section": "constraints",
+                                "key": "toc_entry",
+                                "action": None,
+                                "actual": h_norm,
+                                "expected": sorted(toc_norm_set),
+                                "status": "different",
+                                "reason": "heading_missing_in_toc",
+                                "preview": h_raw.strip()[:48],
+                                "evidence": _find_evidence(evidences, h_obj, "constraints", "toc_entry"),
+                            })
+
+    # 主文档连续空段与受保护空段检测（仅在显式启用 document.constraints.extra_blank_lines 时执行）
+    extra_blank_enabled = (
+        ((objects_cfg.get("document") or {}).get("constraints") or {}).get("extra_blank_lines")
+        is True
     )
-    should_check_toc = bool(toc_nodes) and toc_cfg_val is not False and (
-        bool(toc_cfg_val) or any_heading_toc_cfg or bool(heading_nodes)
-    )
-    if should_check_toc:
-        heading_norm_texts: list[str] = []
-        heading_by_norm: dict[str, list[str]] = {}
-        for hid in heading_nodes:
-            h_el = node_map.get(hid)
-            h_raw = _extract_paragraph_text_with_tabs(h_el) if h_el is not None else (block_by_id[hid].get("text") or "")
-            h_norm = _normalize_heading_text(h_raw)
-            heading_norm_texts.append(h_norm)
-            heading_by_norm.setdefault(h_norm, []).append(hid)
+    if extra_blank_enabled:
+        extra_blank_ev = _find_evidence(evidences, "document", "constraints", "extra_blank_lines")
+        for blank_issue in _check_blank_paragraphs(
+            body_seq, effective_targets, evidence=extra_blank_ev
+        ):
+            _append_issue(blank_issue)
 
-        toc_norm_set: set[str] = set()
-        for tid in toc_nodes:
-            t_block = block_by_id[tid]
-            t_el = node_map.get(tid)
-            t_raw = _extract_paragraph_text_with_tabs(t_el) if t_el is not None else (t_block.get("text") or "")
-            t_norm = _normalize_toc_entry_text(t_raw)
-            toc_preview = t_raw.strip()[:48]
-            if not t_norm and (t_block.get("flags") or {}).get("has_field"):
-                _append_issue({
-                    "node_id": tid,
-                    "object_id": "toc_body",
-                    "section": "constraints",
-                    "key": "toc_entry",
-                    "action": None,
-                    "actual": t_raw.strip(),
-                    "expected": heading_norm_texts,
-                    "status": "needs_confirm",
-                    "reason": "toc_field_not_updated",
-                    "preview": toc_preview,
-                    "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
-                })
-                continue
-            toc_norm_set.add(t_norm)
-            if t_norm in heading_by_norm:
-                _append_issue({
-                    "node_id": tid,
-                    "object_id": "toc_body",
-                    "section": "constraints",
-                    "key": "toc_entry",
-                    "action": None,
-                    "actual": t_norm,
-                    "expected": t_norm,
-                    "status": "match",
-                    "preview": toc_preview,
-                    "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
-                })
-            else:
-                _append_issue({
-                    "node_id": tid,
-                    "object_id": "toc_body",
-                    "section": "constraints",
-                    "key": "toc_entry",
-                    "action": None,
-                    "actual": t_norm,
-                    "expected": heading_norm_texts,
-                    "status": "different",
-                    "reason": "toc_entry_mismatch",
-                    "preview": toc_preview,
-                    "evidence": _find_evidence(evidences, "toc_body", "constraints", "toc_entry"),
-                })
+    for u_item in unchecked_rules:
+        skipped.append({
+            "node_id": None,
+            "path": u_item["path"],
+            "object_id": u_item["object_id"],
+            "section": u_item["section"],
+            "key": u_item["key"],
+            "reason": u_item["reason"],
+            "detail": u_item["detail"],
+        })
 
-        for hid in heading_nodes:
-            h_obj = effective_targets[hid]
-            h_toc_flag = ((objects_cfg.get(h_obj) or {}).get("constraints") or {}).get("toc_entry")
-            if h_toc_flag is True:
-                h_el = node_map.get(hid)
-                h_raw = _extract_paragraph_text_with_tabs(h_el) if h_el is not None else (block_by_id[hid].get("text") or "")
-                h_norm = _normalize_heading_text(h_raw)
-                if h_norm not in toc_norm_set and (hid, "toc_entry") not in emitted_keys:
-                    _append_issue({
-                        "node_id": hid,
-                        "object_id": h_obj,
-                        "section": "constraints",
-                        "key": "toc_entry",
-                        "action": None,
-                        "actual": h_norm,
-                        "expected": sorted(toc_norm_set),
-                        "status": "different",
-                        "reason": "heading_missing_in_toc",
-                        "preview": h_raw.strip()[:48],
-                        "evidence": _find_evidence(evidences, h_obj, "constraints", "toc_entry"),
-                    })
-
-    # 主文档连续空段与受保护空段检测
-    for blank_issue in _check_blank_paragraphs(body_seq, effective_targets):
-        _append_issue(blank_issue)
+    if effective_rule_count == 0:
+        scope = _NO_EFFECTIVE_RULES_SCOPE
 
     summary = {
         "total": len(issues),
@@ -1578,8 +1719,14 @@ def check_v2(
         "readonly_protected": sum(1 for i in issues if i["status"] == "readonly_protected"),
         "recognize_only": sum(1 for i in issues if i["status"] == "recognize_only"),
         "skipped": len(skipped),
+        "effective_rules": effective_rule_count,
+        "has_effective_rules": effective_rule_count > 0,
+        "unchecked_rules": len(unchecked_rules),
+        "conflicts": len(conflicts),
     }
-    digest = _compute_v2_revision(raw, validated_rules, clean_targets)
+    digest = _compute_v2_revision(
+        raw, {"raw": prepared["raw"], "effective": effective_rules}, clean_targets
+    )
     return {
         "revision": digest,
         "status": meta_status,
@@ -1588,7 +1735,9 @@ def check_v2(
         "summary": summary,
         "skipped": skipped,
         "scope": scope,
-        "rules": validated_rules,
+        "rules": effective_rules,
+        "rule_diagnostics": rule_diagnostics,
+        "unchecked_rules": unchecked_rules,
     }
 
 
@@ -1886,6 +2035,20 @@ def apply_v2(
             tags = (protected_blank_nodes[nid].get("actual") or {}).get("protected_tags") or []
             raise ValueError(f"空段 {nid} 包含受保护结构节点 {tags}，拒绝删除")
 
+    with ZipFile(io.BytesIO(raw)) as src_z:
+        doc_el = docx_reader.parse_xml(src_z.read(MAIN), MAIN)
+    node_info_map = _map_document_paragraph_nodes(doc_el)
+
+    # 无论是否开启 extra_blank_lines，写前均独立检查选中空段是否包含 11 类受保护结构标签
+    for nid in sorted(chosen):
+        info = node_info_map.get(nid)
+        if info is not None:
+            p_el = info["element"]
+            if _is_blank_paragraph_el(p_el):
+                protected_tags = _paragraph_protected_blank_tags(p_el)
+                if protected_tags:
+                    raise ValueError(f"空段 {nid} 包含受保护结构节点 {protected_tags}，拒绝删除")
+
     unwritable_reasons: dict[str, str] = {}
     for issue in before["issues"]:
         if issue["status"] == "readonly_protected":
@@ -1938,10 +2101,6 @@ def apply_v2(
     if out_path.suffix.lower() != ".docx":
         raise ValueError("输出文件必须是 DOCX")
 
-    with ZipFile(io.BytesIO(raw)) as src_z:
-        doc_el = docx_reader.parse_xml(src_z.read(MAIN), MAIN)
-
-    node_info_map = _map_document_paragraph_nodes(doc_el)
     missing = [nid for nid in sorted(safe_chosen) if nid not in node_info_map]
     if missing:
         raise ValueError(f"未在主文档中找到选中节点: {missing}")
@@ -2151,29 +2310,37 @@ def main(argv: list[str] | None = None) -> None:
     if args.docx.suffix.lower() != ".docx":
         raise ValueError("仅支持 DOCX 文件")
     raw = args.docx.read_bytes()
-    rules_data = json.loads(args.rules.read_text(encoding="utf-8-sig"))
-    use_v1 = rules_mod.is_v1_rule_dict(rules_data) and args.targets is None
-    if use_v1:
-        rule = get_rules(args.rules)
-        if args.cmd == "check":
-            result = inspect(raw, rule)[2]
-        else:
-            try:
-                int_ids = [int(item) for item in args.ids]
-            except ValueError as exc:
-                raise ValueError("v0.1 模式下 --ids 必须是整数段号") from exc
-            result = apply(raw, rule, args.revision, int_ids, args.out)
-    else:
+    if args.targets is not None:
         rules_doc = rules_mod.load_rules(args.rules)
-        targets = None
-        if args.targets is not None:
-            targets = json.loads(args.targets.read_text(encoding="utf-8-sig"))
+        targets = json.loads(args.targets.read_text(encoding="utf-8-sig"))
         if args.cmd == "check":
             result = check_v2(raw, rules_doc, targets=targets)
         else:
             result = apply_v2(
                 raw, rules_doc, args.revision, args.ids, args.out, targets=targets
             )
+    else:
+        rules_data = json.loads(args.rules.read_text(encoding="utf-8-sig"))
+        if rules_mod.is_v1_rule_dict(rules_data):
+            rule = _validate_v1_rule(rules_data)
+            if args.cmd == "check":
+                result = inspect(raw, rule)[2]
+            else:
+                try:
+                    int_ids = [int(item) for item in args.ids]
+                except ValueError as exc:
+                    raise ValueError("v0.1 模式下 --ids 必须是整数段号") from exc
+                result = apply(raw, rule, args.revision, int_ids, args.out)
+        else:
+            if not isinstance(rules_data, dict):
+                raise ValueError("规则文件顶层必须是 JSON 对象")
+            rules_doc = rules_mod._validate_v2_doc(rules_data)
+            if args.cmd == "check":
+                result = check_v2(raw, rules_doc, targets=None)
+            else:
+                result = apply_v2(
+                    raw, rules_doc, args.revision, args.ids, args.out, targets=None
+                )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

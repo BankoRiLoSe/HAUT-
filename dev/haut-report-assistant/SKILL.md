@@ -12,9 +12,11 @@ description: HAUT 软件专业课设报告格式审查与交互式局部修改�
 - `scripts/read.py`：只读简单读取工具。按原生对象输出去重后的有效格式表 `formats`、汇总 `summary`、对象预览列表 `objects`（报告模式每段最多预览 100 字，规范模式 `--mode spec` 保留全文）及完整性状态 `status`/`warnings`。
 - `scripts/read_detail.py`：只读精确读取工具。按 `--ids` 指定的对象编号返回去重保序的完整原文、逐片段格式来源（直接设置、样式继承、主题解析）与修订明细。
 - `scripts/docx_reader.py`：底层共享 DOCX/DOC 解析核心库（供 `read.py`、`read_detail.py` 与 `report.py` 复用，不作为对外命令行入口），负责安全解包、跨容器一致遍历 `iter_document_nodes`、部件关系与附注解析、样式链与主题计算及完整性审计。
-- `scripts/rules.py`：内置与 `references/format-guide.md` 一致的 55 个独立平级对象标识（划分为 15 个可检查修改核心对象 `CORE_OBJECTS`、2 个只读保护对象 `PROTECTED_READONLY_OBJECTS` 即 `header` 与 `footer`、以及 38 个仅识别标注对象 `RECOGNIZE_ONLY_OBJECTS`），校验规则三态（未规定省略键、明确关闭写 `false`、歧义归入 `conflicts`），并执行「教师自然语言明文（`explicit`）优先于自身底层格式（`implicit`）」的证据归并。
-- `scripts/report.py`：执行只读检查、局部修改与写后复查。保留 `v0.1` 演示兼容接口（`assets/demo.docx` 与 `references/demo.json`）。
-- `references/format-guide.md`：**按需读取**。该文件共 747 行且包含多门课程的历史模板对照示例，**禁止每次一次性读入全文**，只按当前要提取或核对的对象名读取对应章节；不得把其他课程的历史示例误当成本次课程的规则。
+- `scripts/rules.py`：内置与 `references/format-guide.md` 一致的 55 个独立平级对象标识（划分为 15 个可检查修改核心对象 `CORE_OBJECTS`、2 个只读保护对象 `PROTECTED_READONLY_OBJECTS` 即 `header` 与 `footer`、以及 38 个仅识别标注对象 `RECOGNIZE_ONLY_OBJECTS`），支持空白与自由扩展校验、强制逐项证据核验、保留「教师自然语言明文（`explicit`）优先于自身底层格式（`implicit`）」的归并与冲突隔离。
+- `scripts/report.py`：执行只读检查、局部修改与写后复查。仅检查已填写、有有效证据且无冲突的支持项，未填或 `null` 不触发默认检查。保留 `v0.1` 演示兼容接口（`assets/demo.docx` 与 `references/demo.json`）。
+- `references/AGENTS.md`：**填表前优先阅读**。说明如何复制空表、区分明文与实测排版、逐项填写证据、处理同级冲突、使用自由扩展以及直接用同一份文件执行检查。
+- `references/format-template.json`：**课程格式空白模板**。平级列出全部 55 类对象及各自适用的空字段（默认全为 `null`，不预填任何课程值），复制后在任务目录直接增删改并交给 `--rules` 使用，严禁改动原模板。
+- `references/format-guide.md`：**按需读取**。该文件共 747 行且包含多门课程的历史模板对照示例，**禁止每次一次性读入全文**，只按当前要提取或核对的对象名局部查阅对应章节；不得把其他课程的历史示例误当成本次课程的规则。
 
 ## 1. 输入格式与来源边界
 
@@ -26,11 +28,13 @@ description: HAUT 软件专业课设报告格式审查与交互式局部修改�
 
 ## 2. 提取与确认规范规则
 
-1. 运行只读简单读取工具（教师规范文档使用不截断模式）：
+1. 先阅读 `references/AGENTS.md`，将 `references/format-template.json` 复制到任务目录作为本次课程规则副本（保持原空表不变）。
+2. 运行只读简单读取工具（教师模板或规范文档使用不截断模式）：
    `python "scripts/read.py" "规范文档.docx" --mode spec`
-2. 结合 `references/format-guide.md` 中**对应对象章节**识别对象并提取证据，存入任务目录规则 JSON（顶层固定为 `objects`、`evidences`、`conflicts`，不设 `pending` 字段）。
-3. 同一项同时存在教师自然语言描述（`explicit`）与段落自身底层格式（`implicit`）时，优先采用自然语言描述，同时保留被覆盖证据在 `evidences` 中；只有不存在自然语言描述时才采用底层格式。
-4. 对跨材料明文冲突、短横线 `—` 等歧义值以及模型推断项，必须全部留在 `conflicts` 中，逐项展示来源位置与候选值并请学生确认后再写入 `objects`。
+3. 仅在对象归类或字段含义不确定时按对象名局部查阅 `references/format-guide.md`，直接编辑任务目录中的规则副本（顶层固定为 `objects`、`evidences`、`conflicts`，不设 `pending` 字段）。填好的同一份文件直接传给 `--rules`，无需二次转换。
+4. 每条生效规则都必须在 `evidences` 中填写匹配的对象、分组、键、来源文件、具体位置、原文或实测值与证据类型；未出现的对象保持 `null` 或删除，空白不触发默认检查。允许自由增删改，未支持的扩展字段会原样保留并提示“未检查”。
+5. 同一项同时存在教师自然语言描述或指向该对象的批注（`explicit`）与模板对象自身底层格式（`implicit`）时，优先采用明文，同时保留被覆盖证据在 `evidences` 中；教师只发 Word 模板且无单独文字说明时，可读取代表性对象的实际排版作 `implicit` 证据。
+6. 对同级矛盾、短横线 `—` 等歧义值以及未确认的 `inferred` 推断项，必须全部保留在 `conflicts` 中，逐项展示来源位置与候选值并请学生确认后再解除冲突并启用。
 
 ## 3. 只读检查报告（P0 与 P1）
 

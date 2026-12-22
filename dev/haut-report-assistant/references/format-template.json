@@ -1,0 +1,1011 @@
+{
+  "objects": {
+    "heading_1": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "color": null,
+        "char_spacing": null,
+        "alignment": null,
+        "left_indent": null,
+        "right_indent": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null,
+        "paragraph_style": null,
+        "outline_level": null,
+        "page_break_before": null,
+        "keep_with_next": null,
+        "keep_together": null
+      },
+      "constraints": {
+        "number_pattern": null,
+        "numbering_mode": null,
+        "numbering_continuous": null,
+        "number_title_gap": null,
+        "ending_punctuation": null,
+        "starts_new_page": null,
+        "no_orphan_heading": null,
+        "heading_on_one_page": null,
+        "toc_entry": null
+      }
+    },
+    "heading_2": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "left_indent": null,
+        "right_indent": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null,
+        "paragraph_style": null,
+        "outline_level": null
+      },
+      "constraints": {
+        "parent_number": null,
+        "restart_per_parent": null,
+        "number_pattern": null,
+        "number_title_gap": null,
+        "toc_entry": null
+      }
+    },
+    "heading_3": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "line_spacing": null,
+        "alignment": null,
+        "special_indent": null,
+        "space_before": null,
+        "space_after": null,
+        "outline_level": null
+      },
+      "constraints": {
+        "parent_number": null,
+        "level_allowed": null,
+        "toc_entry": null
+      }
+    },
+    "heading_4": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "line_spacing": null,
+        "special_indent": null,
+        "space_before": null,
+        "space_after": null,
+        "outline_level": null
+      },
+      "constraints": {
+        "level_allowed": null,
+        "parent_number": null,
+        "number_pattern": null,
+        "toc_entry": null
+      }
+    },
+    "body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "color": null,
+        "bold": null,
+        "alignment": null,
+        "special_indent": null,
+        "left_indent": null,
+        "right_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null,
+        "paragraph_style": null
+      },
+      "constraints": {
+        "min_description_lines": null,
+        "parallel_punctuation": null
+      }
+    },
+    "code": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "line_spacing": null,
+        "left_indent": null,
+        "tab_stops": null,
+        "paragraph_style": null,
+        "border": null,
+        "container": null
+      },
+      "constraints": {
+        "border_per_block": null,
+        "preserve_whitespace": null,
+        "continuous_pages": null,
+        "overall_share": null
+      }
+    },
+    "numbered_list": {
+      "format": {
+        "number_format": null,
+        "list_level": null,
+        "start_at": null,
+        "marker_font": null,
+        "marker_suffix": null,
+        "left_indent": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "numbering_mode": null,
+        "numbering_continuous": null,
+        "restart_scope": null,
+        "continuation_alignment": null
+      }
+    },
+    "bulleted_list": {
+      "format": {
+        "bullet_symbol": null,
+        "marker_font": null,
+        "list_level": null,
+        "tab_stops": null,
+        "left_indent": null,
+        "special_indent": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "marker_consistency": null,
+        "continuation_alignment": null,
+        "preserve_items": null
+      }
+    },
+    "figure": {
+      "format": {
+        "alignment": null,
+        "width": null,
+        "height": null,
+        "border": null,
+        "wrap": null,
+        "anchor": null,
+        "crop": null,
+        "lock_aspect": null
+      },
+      "constraints": {
+        "max_width_ratio": null,
+        "max_blank_lines": null,
+        "keep_title_bar": null,
+        "caption_required": null,
+        "cited_in_text": null
+      }
+    },
+    "figure_caption": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "paragraph_style": null
+      },
+      "constraints": {
+        "caption_position": null,
+        "has_number": null,
+        "has_name": null,
+        "number_scope": null,
+        "reference_match": null,
+        "keep_on_page": null
+      }
+    },
+    "table": {
+      "format": {
+        "alignment": null,
+        "width": null,
+        "border": null,
+        "padding": null,
+        "column_widths": null,
+        "row_height": null,
+        "layout": null,
+        "allow_row_split": null,
+        "repeat_header": null
+      },
+      "constraints": {
+        "caption_required": null,
+        "column_set": null,
+        "fit_width": null,
+        "preserve_grid": null
+      }
+    },
+    "table_caption": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "keep_with_next": null
+      },
+      "constraints": {
+        "caption_position": null,
+        "has_number": null,
+        "has_name": null,
+        "number_scope": null,
+        "number_pattern": null,
+        "reference_match": null,
+        "keep_on_page": null
+      }
+    },
+    "table_text": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "vertical_alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "no_clipping": null,
+        "cell_scope": null,
+        "preserve_values": null
+      }
+    },
+    "equation": {
+      "format": {
+        "math_font": null,
+        "size_pt": null,
+        "vertical_position": null,
+        "alignment": null,
+        "tab_stops": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "equation_mode": null,
+        "number_pattern": null,
+        "number_position": null,
+        "reference_match": null,
+        "preserve_math": null
+      }
+    },
+    "cover_title": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "line_spacing": null,
+        "char_spacing": null,
+        "space_after": null
+      },
+      "constraints": {
+        "title_lines": null,
+        "fixed_text": null,
+        "preserve_logo": null,
+        "fit_page": null
+      }
+    },
+    "cover_topic": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "underline": null,
+        "alignment": null,
+        "line_spacing": null,
+        "tab_stops": null,
+        "border": null
+      },
+      "constraints": {
+        "match_task_topic": null,
+        "placeholder": null,
+        "fit_field": null
+      }
+    },
+    "cover_info": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "underline": null,
+        "alignment": null,
+        "vertical_alignment": null,
+        "line_spacing": null,
+        "tab_stops": null
+      },
+      "constraints": {
+        "required_fields": null,
+        "field_alignment": null,
+        "identity_match": null,
+        "date_range": null,
+        "role_match": null
+      }
+    },
+    "task_title": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "underline": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "title_fields": null,
+        "preserve_segments": null,
+        "keep_on_page": null
+      }
+    },
+    "task_content": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "color": null,
+        "alignment": null,
+        "vertical_alignment": null,
+        "left_indent": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null,
+        "tab_stops": null
+      },
+      "constraints": {
+        "editable_range": null,
+        "paragraph_role": null,
+        "sequence_scope": null,
+        "match_cover": null,
+        "fit_one_page": null
+      }
+    },
+    "toc_title": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "char_spacing": null,
+        "alignment": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "blank_format": null
+      }
+    },
+    "toc_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "line_spacing": null,
+        "left_indent": null,
+        "special_indent": null,
+        "tab_stops": null,
+        "leader": null,
+        "paragraph_style": null
+      },
+      "constraints": {
+        "toc_depth": null,
+        "generation_mode": null,
+        "toc_entry": null,
+        "page_alignment": null,
+        "include_sections": null
+      }
+    },
+    "abstract_title": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "char_spacing": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "toc_entry": null,
+        "heading_text": null
+      }
+    },
+    "abstract_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "paragraph_count": null,
+        "length_range": null,
+        "keyword_boundary": null
+      }
+    },
+    "keywords": {
+      "format": {
+        "label_format": null,
+        "term_format": null,
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "label_text": null,
+        "label_separator": null,
+        "term_separator": null,
+        "term_count": null,
+        "trailing_separator": null
+      }
+    },
+    "abstract_en_title": {
+      "format": {
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "char_spacing": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "letter_case": null,
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "toc_entry": null
+      }
+    },
+    "abstract_en_body": {
+      "format": {
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "paragraph_count": null,
+        "word_count": null,
+        "language_pair": null
+      }
+    },
+    "keywords_en": {
+      "format": {
+        "label_format": null,
+        "term_format": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "italic": null,
+        "line_spacing": null,
+        "special_indent": null
+      },
+      "constraints": {
+        "label_text": null,
+        "letter_case": null,
+        "term_count": null,
+        "term_separator": null,
+        "trailing_separator": null
+      }
+    },
+    "conclusion_title": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "number_pattern": null,
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "toc_entry": null
+      }
+    },
+    "conclusion_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "special_indent": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "section_boundary": null,
+        "paragraph_count": null
+      }
+    },
+    "summary_title": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "number_pattern": null,
+        "combined_section": null,
+        "starts_new_page": null,
+        "toc_entry": null
+      }
+    },
+    "summary_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "special_indent": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "section_boundary": null,
+        "combined_section": null,
+        "coverage_hint": null
+      }
+    },
+    "reflection_title": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "char_spacing": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "blank_format": null,
+        "number_pattern": null,
+        "toc_entry": null
+      }
+    },
+    "reflection_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "special_indent": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "section_boundary": null,
+        "coverage_hint": null
+      }
+    },
+    "references_title": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "char_spacing": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "blank_format": null,
+        "section_order": null,
+        "toc_entry": null
+      }
+    },
+    "references_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "left_indent": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "tab_stops": null
+      },
+      "constraints": {
+        "numbering_mode": null,
+        "numbering_continuous": null,
+        "entry_boundary": null,
+        "source_type_marker": null
+      }
+    },
+    "acknowledgement_title": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "char_spacing": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "starts_new_page": null,
+        "blank_before": null,
+        "blank_after": null,
+        "toc_entry": null
+      }
+    },
+    "acknowledgement_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "section_boundary": null,
+        "signature_position": null
+      }
+    },
+    "appendix_title": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "optional_section": null,
+        "numbering_continuous": null,
+        "number_title_gap": null,
+        "starts_new_page": null,
+        "toc_entry": null
+      }
+    },
+    "appendix_body": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "section_boundary": null,
+        "number_scope": null
+      }
+    },
+    "header": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "border": null,
+        "tab_stops": null,
+        "header_distance": null
+      },
+      "constraints": {
+        "section_scope": null,
+        "link_previous": null,
+        "different_first": null,
+        "different_even_odd": null,
+        "preserve_fields": null
+      }
+    },
+    "footer": {
+      "format": {
+        "alignment": null,
+        "border": null,
+        "tab_stops": null,
+        "line_spacing": null,
+        "footer_distance": null
+      },
+      "constraints": {
+        "section_scope": null,
+        "link_previous": null,
+        "different_first": null,
+        "different_even_odd": null,
+        "preserve_fields": null,
+        "footer_content": null
+      }
+    },
+    "page_number": {
+      "format": {
+        "number_format": null,
+        "start_at": null,
+        "prefix": null,
+        "suffix": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null
+      },
+      "constraints": {
+        "restart": null,
+        "visible_sections": null,
+        "page_sequence": null,
+        "dynamic_field": null,
+        "toc_match": null
+      }
+    },
+    "page": {
+      "format": {
+        "paper_size": null,
+        "orientation": null,
+        "margin_top": null,
+        "margin_bottom": null,
+        "margin_left": null,
+        "margin_right": null,
+        "gutter": null,
+        "columns": null,
+        "grid": null,
+        "header_distance": null,
+        "footer_distance": null
+      },
+      "constraints": {
+        "section_scope": null,
+        "section_break_type": null,
+        "usable_width": null,
+        "fit_page": null
+      }
+    },
+    "document": {
+      "format": {
+        "color": null,
+        "font_en": null
+      },
+      "constraints": {
+        "font_scope": null,
+        "language_scope": null,
+        "section_order": null,
+        "extra_blank_lines": null,
+        "protected_ranges": null,
+        "instruction_cleanup": null,
+        "print_scope": null,
+        "duplex": null,
+        "binding": null,
+        "deliverables": null
+      }
+    },
+    "cover_label": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "char_spacing": null,
+        "alignment": null,
+        "tab_stops": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "label_text": null,
+        "colon_alignment": null,
+        "field_boundary": null
+      }
+    },
+    "task_form": {
+      "format": {
+        "width": null,
+        "column_widths": null,
+        "row_height": null,
+        "border": null,
+        "padding": null,
+        "vertical_alignment": null,
+        "layout": null,
+        "allow_row_split": null
+      },
+      "constraints": {
+        "fit_one_page": null,
+        "preserve_grid": null,
+        "placement": null,
+        "approval_required": null
+      }
+    },
+    "task_label": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "vertical_alignment": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "preserve_labels": null,
+        "label_value_boundary": null,
+        "keep_on_page": null
+      }
+    },
+    "approval": {
+      "format": {
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null,
+        "size_pt": null,
+        "width": null,
+        "height": null,
+        "anchor": null
+      },
+      "constraints": {
+        "protected_ranges": null,
+        "no_overlap": null,
+        "signature_integrity": null,
+        "keep_on_page": null
+      }
+    },
+    "blank_line": {
+      "format": {
+        "font_zh": null,
+        "size_pt": null,
+        "line_spacing": null,
+        "space_before": null,
+        "space_after": null
+      },
+      "constraints": {
+        "blank_before": null,
+        "blank_after": null,
+        "blank_format": null,
+        "protected_break": null
+      }
+    },
+    "cross_reference": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "color": null,
+        "underline": null,
+        "vertical_position": null
+      },
+      "constraints": {
+        "field_type": null,
+        "target_exists": null,
+        "reference_match": null,
+        "cited_in_text": null,
+        "preserve_fields": null
+      }
+    },
+    "template_note": {
+      "format": {
+        "color": null,
+        "shading": null,
+        "bold": null,
+        "underline": null,
+        "paragraph_style": null
+      },
+      "constraints": {
+        "note_kind": null,
+        "action_by_role": null,
+        "scope_boundary": null,
+        "print_exclusion": null,
+        "protect_original": null
+      }
+    },
+    "table_header": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "bold": null,
+        "alignment": null,
+        "vertical_alignment": null,
+        "shading": null,
+        "line_spacing": null,
+        "repeat_header": null
+      },
+      "constraints": {
+        "column_set": null,
+        "merge_structure": null,
+        "repeat_on_split": null
+      }
+    },
+    "figure_text": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "color": null,
+        "alignment": null
+      },
+      "constraints": {
+        "editable_text": null,
+        "legibility": null,
+        "scope_boundary": null
+      }
+    },
+    "figure_note": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "note_position": null,
+        "target_exists": null,
+        "keep_on_page": null
+      }
+    },
+    "table_note": {
+      "format": {
+        "font_zh": null,
+        "font_en": null,
+        "size_pt": null,
+        "alignment": null,
+        "special_indent": null,
+        "line_spacing": null
+      },
+      "constraints": {
+        "note_position": null,
+        "target_exists": null,
+        "keep_on_page": null
+      }
+    }
+  },
+  "evidences": [],
+  "conflicts": []
+}

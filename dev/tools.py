@@ -15,8 +15,10 @@ RULES = SKILL / "references/demo.json"
 FILES = (
     "SKILL.md",
     "assets/demo.docx",
+    "references/AGENTS.md",
     "references/demo.json",
     "references/format-guide.md",
+    "references/format-template.json",
     "scripts/docx_reader.py",
     "scripts/read.py",
     "scripts/read_detail.py",
@@ -63,6 +65,9 @@ def test():
 
 def pack():
     test()
+    missing = [name for name in FILES if not (SKILL / name).is_file()]
+    if missing:
+        raise FileNotFoundError(f"缺少打包资源: {', '.join(missing)}")
     path = ROOT / "dist" / (SKILL.name + ".zip")
     path.parent.mkdir(exist_ok=True)
     with ZipFile(path, "w", ZIP_DEFLATED) as z:
