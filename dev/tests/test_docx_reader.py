@@ -882,7 +882,7 @@ class TestDocxReaderTask2(unittest.TestCase):
         self.assertIn("formats", cli_doc)
         para_objs = [o for o in cli_doc["objects"] if o["type"] == "paragraph"]
         self.assertEqual(len(para_objs[-1]["text"]), 600)
-        self.assertFalse(para_objs[-1]["truncated"])
+        self.assertNotIn("truncated", para_objs[-1])
 
     def test_word_convert_script_disables_macros(self):
         fake_proc = mock.Mock(returncode=0, stderr="", stdout="")

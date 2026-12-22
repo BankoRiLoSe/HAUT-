@@ -79,11 +79,24 @@ class Views(DocxCase):
             <w:rPr><w:sz w:val="24"/></w:rPr><w:t>乙</w:t></w:r></w:p>""")
         result = read_tool.read(path)
         first, second = result["objects"]
-        self.assertFalse(first["truncated"])
+        self.assertNotIn("truncated", first)
+        self.assertNotIn("total_chars", first)
+        self.assertNotIn("location", first)
+        self.assertNotIn("flags", first)
+        self.assertNotIn("writable", first)
         self.assertEqual((second["text"], second["total_chars"], second["truncated"]), (text, 101, True))
         self.assertEqual(result["formats"][second["format_id"]]["size_pt"], "mixed")
         self.assertEqual(read_tool.read(path, "spec")["objects"][1]["text"], text + "乙")
         self.assertEqual(detail_tool.read_detail(path, ["p:2"])["objects"][0]["text"], text + "乙")
+
+    def test_section_type_not_overwritten(self):
+        path = self.docx(p("正文") + '<w:sectPr><w:type w:val="nextPage"/></w:sectPr>')
+        result = read_tool.read(path)
+        self.assertEqual(result["summary"]["counts"].get("section"), 1)
+        self.assertNotIn("nextPage", result["summary"]["counts"])
+        sec = next(o for o in result["objects"] if o["id"] == "sect:1")
+        self.assertEqual(sec["type"], "section")
+        self.assertEqual(sec["section_type"], "nextPage")
 
     def test_order(self):
         path = self.docx(p("长" * 500) + p("丙"))
@@ -293,7 +306,8 @@ class Status(DocxCase):
         self.assertEqual(result['status'], 'partial')
         first, affected = result['objects']
         self.assertEqual(first['text'], '可靠')
-        self.assertTrue(first['writable'])
+        self.assertTrue(first.get('writable', True))
+        self.assertNotIn('writable', first)
         self.assertFalse(affected['writable'])
         warning = result['warnings'][0]
         self.assertEqual(warning['location']['id'], 'p:2')

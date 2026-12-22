@@ -17,6 +17,29 @@ PREVIEW_LIMIT = docx_reader.PREVIEW_LIMIT
 _EMPTY_COMPACT = {"summary": {"counts": {}, "unique_formats": 0}, "formats": {}}
 
 
+def _compact_location(loc: dict[str, Any], nid: str) -> dict[str, Any]:
+    """省略主文档默认位置字段与已编码在对象编号中的重复坐标，保留全部非默认信息。"""
+    is_main_cell = nid.startswith("t:") and "/r:" in nid and "/c:" in nid
+    out: dict[str, Any] = {}
+    for k, v in loc.items():
+        if v is None or v == "" or v == [] or k == "order":
+            continue
+        if k == "part" and v == docx_reader.MAIN:
+            continue
+        if k == "section" and v == 1:
+            continue
+        if k == "container" and ((v == "body" and nid.startswith("p:")) or (v == "table" and is_main_cell)):
+            continue
+        if k in ("table_id", "row", "col") and is_main_cell:
+            continue
+        if k in ("grid_span", "row_span") and v == 1:
+            continue
+        if k == "is_header" and not v:
+            continue
+        out[k] = v
+    return out
+
+
 def read(path: str | Path, mode: str = "report") -> dict[str, Any]:
     """按原生对象预览文档，格式去重与统计始终基于完整段落。"""
     if mode not in ("spec", "report"):
@@ -34,8 +57,12 @@ def read(path: str | Path, mode: str = "report") -> dict[str, Any]:
     for obj in docx_reader.iter_parsed_objects(doc):
         kind = obj["type"]
         counts[kind] = counts.get(kind, 0) + 1
+        loc = _compact_location(obj["location"], obj["id"])
         if kind != "paragraph":
-            objects.append({k: v for k, v in obj.items() if k != "headers"})
+            item = {k: v for k, v in obj.items() if k not in ("headers", "location", "writable")}
+            if loc:
+                item["location"] = loc
+            objects.append(item)
             continue
 
         effective = obj["effective"]
@@ -49,25 +76,33 @@ def read(path: str | Path, mode: str = "report") -> dict[str, Any]:
 
         text = obj["text"]
         preview = text[:PREVIEW_LIMIT] if mode == "report" else text
-        location = dict(obj["location"])
-        if mode == "report" and "header" in location:
-            location["header"] = location["header"][:PREVIEW_LIMIT]
-        item: dict[str, Any] = {
+        if mode == "report" and "header" in loc:
+            loc["header"] = loc["header"][:PREVIEW_LIMIT]
+        item = {
             "id": obj["id"],
             "type": kind,
-            "location": location,
             "format_id": fid,
             "text": preview,
-            "truncated": preview != text,
-            "total_chars": len(text),
-            "style": {
-                k: v
-                for k, v in obj["style"].items()
-                if (v and k != "chain") or (k == "outline_level" and v == 0)
-            },
-            "flags": [k for k, v in obj["flags"].items() if v is True],
-            "writable": obj["writable"],
         }
+        if loc:
+            item["location"] = loc
+        if preview != text:
+            item["truncated"] = True
+            item["total_chars"] = len(text)
+        style = {
+            k: v
+            for k, v in obj["style"].items()
+            if (v and k != "chain") or (k == "outline_level" and v == 0)
+        }
+        if style.get("style_name") == style.get("style_id"):
+            style.pop("style_name", None)
+        if style:
+            item["style"] = style
+        flags = [k for k, v in obj["flags"].items() if v is True]
+        if flags:
+            item["flags"] = flags
+        if not obj["writable"]:
+            item["writable"] = False
         if obj["protection"]:
             item["protection"] = obj["protection"]
         objects.append(item)

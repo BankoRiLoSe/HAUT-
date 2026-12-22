@@ -1567,8 +1567,17 @@ def iter_parsed_objects(doc: dict[str, Any]) -> Iterator[dict[str, Any]]:
     meta = doc["meta"]
     yield from _story_objects({**doc, "images": meta["images"], "textboxes": meta["textboxes"]})
     for sec in doc["sections"]:
-        yield {"type": "section", "id": "sect:" + str(sec["index"]), **sec,
-               "location": {"part": MAIN, "section": sec["index"]}, "writable": False}
+        rest = {k: v for k, v in sec.items() if k != "type"}
+        item = {
+            "type": "section",
+            "id": "sect:" + str(sec["index"]),
+            **rest,
+            "location": {"part": MAIN, "section": sec["index"]},
+            "writable": False,
+        }
+        if sec.get("type"):
+            item["section_type"] = sec["type"]
+        yield item
     for entry in meta["notes"] + doc["comments"]:
         nested = list(_story_objects(entry))
         yield {"type": entry["type"], "id": entry.get("object_id", entry["id"]),
