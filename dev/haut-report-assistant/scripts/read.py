@@ -124,10 +124,21 @@ def main(argv: list[str] | None = None) -> int:
         default="report",
         help=f"读取模式：report（每段最多预览 {PREVIEW_LIMIT} 字）或 spec（保留全文）",
     )
+    parser.add_argument("--snapshot", type=Path, help="仅旧版报告：保存本次转换底稿至新的 .docx")
     args = parser.parse_args(argv)
     try:
+        if args.snapshot is not None and (
+            Path(args.path).suffix.lower() != ".doc" or args.snapshot.suffix.lower() != ".docx"
+            or ":" in args.snapshot.name or args.snapshot.is_symlink()
+        ):
+            raise ValueError("工作底稿仅适用于旧版 .doc 输入，须指定新 .docx 路径")
         with docx_reader.open_docx_path(args.path) as target_path:
             output = read(target_path, args.mode)
+            if args.snapshot is not None and output["status"] != "failed":
+                data = target_path.read_bytes()
+                with args.snapshot.open("xb") as dest:
+                    dest.write(data)
+                output["snapshot"] = str(args.snapshot.resolve())
     except docx_reader.READ_ERRORS as exc:
         output = docx_reader.build_failure(exc, extra=dict(_EMPTY_COMPACT))
     return docx_reader.emit_json(output)

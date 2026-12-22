@@ -415,6 +415,9 @@ def parse_style_chain(
         cur = attr(child(style_node, "basedOn"), "val")
 
     for k, v in def_p.items():
+        # A broken base reference may hide a closer alignment than docDefaults.
+        if k == "alignment" and cur:
+            continue
         if k not in p_props:
             p_props[k] = v
     for k, v in def_r.items():

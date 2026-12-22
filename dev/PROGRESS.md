@@ -158,3 +158,9 @@
   - `dev/tools.py` 与测试：发布白名单由 9 项扩充为 11 项（新增 `references/AGENTS.md` 与 `references/format-template.json`），增加缺失资源预检；新增 `dev/tests/test_format_template.py`，扩充 `test_rules.py`、`test_report_v2.py` 与 `test_tools.py` 端到端解包填表测试。
 - **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests dev/tools.py`、`python3 dev/tools.py test`（104 passed, 0 failed）、`python3 dev/tools.py pack`（11 项清单与 CRC 校验通过）与 `printf '\n' | python3 dev/tools.py demo` 均退出 0；两轮独立只读集中审查全部维度通过（0 Critical/Important/DESIGN_ISSUE/Minor）；本轮按 `turbo` 策略未执行 `git commit` 与 `git push`。
 - **未验证项**　尚未在 WorkBuddy 客户端实机验证“复制空表 → 填证 → 检查 → 局部修改”完整交互体验，也未在 Windows 环境下运行 `dev\run.cmd test` 与 `dev\run.cmd pack`。
+
+## 2026-12-22 · 20 WorkBuddy 逐项确认与安全写回
+
+- 用户确认本轮沿用空白模板，公共规则另议。沿用原有程序接口，学生流程采用 review、plan、apply --plan。教师要求、实际格式和学生确认分开记录。缺少对齐依据或无法比较单位时需要核对，不能作为可改项。
+- 学生可根据章节、摘录、表题与行列及规范引用定位。局部写入校验计划和范围，复查未选属性，禁止自编修改脚本。旧版 Word 可显式保留同一转换底稿。
+- 工作台 workbuddy-review-selection 以 abf8f69 为基线，在独立功能分支副本上实施，未提交或推送。Windows 集中验证共 141 项通过，含本轮新增 37 项。发布清单保留 11 项。旧样本只读复检显示，PDF 未确认时无可自动修改项。真实 WorkBuddy 选项、模型遵守情况和 Word 自动转换仍需另行验收。

@@ -646,8 +646,8 @@ def _compare_p0_attr(key: str, actual: Any, expected: Any) -> tuple[str, str | N
     if key == "alignment":
         if not isinstance(expected, str) or not expected.strip():
             raise ValueError(f"alignment 目标值必须是非空字符串: {expected!r}")
-        if not isinstance(actual, str):
-            return ("different", None)
+        if not isinstance(actual, str) or actual.strip().lower() not in _ALIGNMENT_ALIASES:
+            return ("needs_confirm", "unresolved_alignment")
         if _normalize_alignment(actual) == _normalize_alignment(expected):
             return ("match", None)
         return ("different", None)
@@ -1741,6 +1741,381 @@ def check_v2(
     }
 
 
+def _digest(value: Any) -> str:
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _action_key(issue: dict[str, Any]) -> tuple:
+    return (issue["node_id"], issue["section"], issue["key"], issue.get("action"))
+
+
+def _resolve_sources(rules_revision: str, pdf: dict, confirmed_sources: dict | None) -> set[str]:
+    if confirmed_sources is None:
+        return set()
+    if (not isinstance(confirmed_sources, dict)
+            or set(confirmed_sources) != {"rules_revision", "ids"}
+            or confirmed_sources["rules_revision"] != rules_revision):
+        raise ValueError("规则版本不匹配，请重新确认规范来源")
+    ids = confirmed_sources["ids"]
+    if (not isinstance(ids, list) or any(not isinstance(k, str) or k not in pdf for k in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("确认清单只能包含有效且不重复的 PDF 证据编号")
+    return set(ids)
+
+
+
+# Student view never exposes XML keys or internal document IDs as labels.
+_WORD_LABELS = {
+    "font_zh": "中文字体", "font_en": "英文字体", "size_pt": "字号", "bold": "加粗",
+    "color": "字体颜色", "alignment": "对齐方式", "left_indent": "左缩进",
+    "right_indent": "右缩进", "special_indent": "特殊缩进", "line_spacing": "行距",
+    "space_before": "段前间距", "space_after": "段后间距", "page_break_before": "段前分页",
+    "keep_with_next": "与下段同页", "keep_together": "段中不分页",
+    "number_pattern": "编号格式", "number_title_gap": "编号与标题间隔",
+    "caption_position": "题注位置", "toc_entry": "目录条目", "consecutive_blank": "连续空行",
+    "protected_blank": "受保护空行", "starts_new_page": "另起一页",
+    "no_orphan_heading": "标题不孤悬", "heading_on_one_page": "标题不跨页",
+    "keep_on_page": "保持在同一页", "extra_blank_lines": "多余空行",
+}
+_WORD_OBJECTS = {
+    "heading_1": "一级标题", "heading_2": "二级标题", "heading_3": "三级标题",
+    "heading_4": "四级标题", "body": "正文", "code": "代码", "figure": "图片",
+    "figure_caption": "图题", "table": "表格", "table_caption": "表题",
+    "table_text": "表格文字", "toc_title": "目录标题", "toc_body": "目录条目",
+    "references_title": "参考文献标题", "references_body": "参考文献条目",
+    "header": "页眉", "footer": "页脚", "blank_line": "空行", "document": "全文",
+}
+_WORD_STATUS = {
+    "match": "符合", "different": "有差异", "needs_confirm": "待确认",
+    "pending_source": "待确认来源", "needs_render_review": "需人工复核",
+    "protected_blank": "受保护", "readonly_protected": "受保护", "recognize_only": "仅识别",
+}
+
+
+def _word_value(key, value):
+    if value == "mixed":
+        return "同段存在多种格式"
+    if value is None:
+        if key in ("special_indent", "left_indent", "right_indent", "space_after", "space_before"):
+            return "未设置"
+        if key == "bold" or key in P1_PAGINATION_KEYS:
+            return "未开启"
+        return "未确定"
+    if key == "special_indent" and (value is False or value == 0):
+        return "无特殊缩进"
+    if key == "number_title_gap":
+        if isinstance(value, dict) and "gap" in value:
+            gap = value["gap"]
+            return gap.replace("\t", "制表符").replace(" ", "空格") or "无间隔"
+        if isinstance(value, dict) and "text" in value:
+            return "未识别编号"
+        kind, count = _parse_gap_expected(value)
+        if kind in ("none", "any_ws"):
+            return "无间隔" if kind == "none" else "有空白间隔"
+        return f"{count} 个" + ("制表符" if kind == "tab" else "空格")
+    if isinstance(value, bool):
+        return "是" if value else "否"
+    if key == "size_pt" and _is_real_number(value):
+        size = {9: "小五", 10.5: "五号", 12: "小四", 14: "四号", 15: "小三",
+                16: "三号", 18: "小二", 22: "二号", 24: "小一", 26: "一号"}.get(value)
+        return f"{size}（{value:g} 磅）" if size else f"{value:g} 磅"
+    if key == "alignment":
+        return {"left": "左对齐", "right": "右对齐", "center": "居中", "both": "两端对齐",
+                "distribute": "分散对齐"}.get(_ALIGNMENT_ALIASES.get(str(value).lower()), "需核对")
+    if key == "line_spacing":
+        try:
+            mode, number = _parse_line_spacing_expected(value)
+        except ValueError:
+            return "需在 Word 中核对"
+        if mode == "multiple":
+            return "单倍行距" if number == 1 else f"{number:g} 倍行距"
+        return ("固定值" if mode == "exact" else "最小值") + f" {number:g} 磅"
+    if key == "caption_position":
+        pos = value.get("position") if isinstance(value, dict) else value
+        return {"above": "上方", "below": "下方"}.get(str(pos), "需核对相邻图表")
+    if isinstance(value, dict):
+        if "max_consecutive" in value:
+            return f"连续空行不超过 {value['max_consecutive']} 行"
+        if "run_position" in value:
+            return f"连续 {value['run_length']} 行中的第 {value['run_position']} 行"
+        if "protected_tags" in value:
+            return "含分页、分节或其他受保护结构"
+        if value.get("autospacing"):
+            return "自动"
+        prefix = ""
+        if key == "special_indent":
+            kind = str(value.get("type") or value.get("mode") or value.get("kind")).lower()
+            if kind == "none":
+                return "无特殊缩进"
+            prefix = "悬挂缩进 " if kind == "hanging" else "首行缩进 "
+        if "unit" in value and "value" in value:
+            unit = str(value["unit"]).lower()
+            unit = {"char": "chars", "line": "lines", "twip": "twips"}.get(unit, unit)
+            value = {unit: value["value"]}
+        for name, scale, unit in (("chars_100", 100, "字符"), ("chars", 1, "字符"),
+                                  ("lines_100", 100, "行"), ("lines", 1, "行"),
+                                  ("twips", 20, "磅"), ("pt", 1, "磅"), ("cm", 1, "厘米")):
+            if _is_real_number(value.get(name)):
+                return f"{prefix}{value[name]/scale:g} {unit}"
+        return "需核对"
+    if isinstance(value, list):
+        return "请与正文标题核对"
+    if key == "number_pattern":
+        return "请对照编号示例"
+    if key == "color":
+        return {"000000": "黑色", "FF0000": "红色", "AUTO": "自动"}.get(
+            str(value).lstrip("#").upper(), str(value))
+    return "Times New Roman" if value == "TNR" else str(value)
+
+
+def _student_source(issue):
+    evidence = issue.get("evidence") or {}
+    source = re.split(r"[\\/]", str(evidence.get("source") or ""))[-1]
+    if not source:
+        return "缺少来源，请核对教师要求"
+    where = evidence.get("locator") or "位置缺失"
+    if re.search(r"\b(?:p|t|r|c):\d+", str(where)):
+        where = "请对照来源原文定位"
+    if evidence.get("origin") == "implicit":
+        detail = "模板实测：" + _word_value(issue.get("key"), evidence.get("value", issue["expected"]))
+    elif evidence.get("origin") == "inferred":
+        detail = "推断，需核对依据"
+    else:
+        raw = evidence.get("raw")
+        detail = f"原文「{raw.strip()}」" if isinstance(raw, str) and raw.strip() else "原文缺失"
+    return f"《{source}》{where}，{detail}"
+
+
+def _student_locations(blocks, targets):
+    """Locate by text, surrounding heading or physical table order, never by guessed pages."""
+    locations, captions, headings, repeats = {}, {}, {}, {}
+    after, next_text = {}, ""
+    for block in reversed(blocks):
+        text = " ".join(block.get("text", "").split())[:48]
+        if text:
+            next_text = text
+        else:
+            after[block["id"]] = next_text
+    previous, previous_type, previous_section = "", "", None
+    for block in blocks:
+        nid = block["id"]
+        loc = block.get("location") or {}
+        kind = targets.get(nid)
+        text = " ".join(block.get("text", "").split())[:48]
+        table = loc.get("table_id")
+        section = loc.get("section", 1)
+        if section != previous_section:
+            headings.clear()
+        if kind in _HEADING_OBJECT_IDS and text:
+            level = _HEADING_OBJECT_IDS.index(kind)
+            headings = {k: v for k, v in headings.items() if k < level}
+            headings[level] = text
+        context = headings[max(headings)] if headings else ""
+        if context == text:
+            context = ""
+        if table is not None:
+            if table not in captions:
+                captions[table] = previous if previous_type == "table_caption" else ""
+            title = captions[table] or f"文档第 {table} 个表格"
+            label = f"{title} 第 {loc.get('row', '？')} 行第 {loc.get('col', '？')} 列"
+        else:
+            label = _WORD_OBJECTS.get(kind, "段落")
+        if text:
+            detail = f"「{text}」"
+        elif after.get(nid):
+            detail = f"「{after[nid]}」前的空段"
+        elif previous:
+            detail = f"「{previous}」后的空段"
+        else:
+            detail = "空段"
+        anchor = " · ".join(filter(None, [context, label + detail]))
+        repeats[anchor] = repeats.get(anchor, 0) + 1
+        if repeats[anchor] > 1:
+            anchor += f"（第 {repeats[anchor]} 处）"
+        locations[nid] = anchor
+        if text:
+            previous, previous_type = text, kind
+        previous_section = section
+    return locations
+
+
+def student_view(result, blocks, targets=None):
+    """Keep presentation separate from the full evidence and executable selection."""
+    kinds = {i["node_id"]: i["object_id"] for i in result["issues"]}
+    locations = _student_locations(blocks, {**kinds, **(targets or {})})
+    rows, groups, positions = [], {}, set()
+    counts = dict.fromkeys(_WORD_STATUS.values(), 0)
+    for issue in result["issues"]:
+        nid, key = issue["node_id"], issue.get("key")
+        status = _WORD_STATUS.get(issue["status"], "未检查")
+        counts[status] = counts.get(status, 0) + 1
+        label = _WORD_LABELS.get(key, "对象范围")
+        kind = _WORD_OBJECTS.get(issue["object_id"], "文档对象")
+        location = locations.get(nid) or kind + (issue.get("preview") or "")
+        expected = _word_value(key, issue.get("expected"))
+        action = {
+            "待确认来源": "请先确认教师要求",
+            "待确认": "请在 Word 中核对实际格式",
+            "需人工复核": "请在 Word 或 PDF 中核对版面",
+            "符合": "保留", "受保护": "保留受保护内容", "仅识别": "未自动检查",
+        }.get(status, "请在 Word 中手动核对")
+        if issue.get("selectable") and status == "有差异":
+            action = "可单独选择删除空段" if issue.get("action") == "delete_blank" else "可选择修改"
+        elif issue.get("reason") == "unit_mismatch" and status == "待确认":
+            action = "单位不同，请在 Word 的段落设置中核对，不能直接换算"
+        if issue.get("source_pending") and status != "待确认来源":
+            action = "待确认来源，" + action
+        row = {"编号": issue["item"], "位置": location, "项目": label,
+               "当前": _word_value(key, issue.get("actual")), "要求": expected,
+               "依据": _student_source(issue), "状态": status, "操作": action}
+        rows.append(row)
+        if status == "有差异":
+            positions.add(nid)
+        group_key = (status, issue["object_id"], key, expected)
+        group = groups.setdefault(group_key, {"状态": status, "对象": kind, "项目": label,
+                                              "要求": expected, "编号": []})
+        group["编号"].append(issue["item"])
+    counts.update({"差异位置": len(positions), "差异项": counts["有差异"],
+                   "差异类别": sum(k[0] == "有差异" for k in groups)})
+    notices = []
+    for name, message in (("rule_diagnostics", "规则依据需要核对"),
+                          ("unchecked_rules", "规则未自动检查"),
+                          ("skipped", "部分位置或要求已跳过"),
+                          ("warnings", "文档读取存在提示")):
+        if result.get(name):
+            notices.append(f"{message}（{len(result[name])} 条）")
+    if not rows:
+        notices.append("没有可展示的检查项，不能据此判断整篇合格。")
+    return {"counts": counts, "groups": list(groups.values()), "rows": rows, "notices": notices}
+
+
+def review(raw: bytes, rules_doc: dict[str, Any], targets: dict[str, str] | None = None,
+           confirmed_sources: dict | None = None) -> dict[str, Any]:
+    """在只读检查上建立稳定的选择编号和已确认来源边界。"""
+    result = check_v2(raw, rules_doc, targets)
+    rules_revision = _digest(rules_doc)
+    issues = result["issues"]
+    blocks = _read_docx_bytes(raw, mode="spec")["blocks"]
+    order = {b["id"]: i for i, b in enumerate(blocks)}
+    issues.sort(key=lambda i: (order.get(i["node_id"], len(order)), i["node_id"],
+                               i["section"], i["key"] or "", i.get("action") or ""))
+    evidence_index = {e["id"]: e for e in result["rules"]["evidences"]}
+    pdf = {}
+    for issue in issues:
+        ev = issue.get("evidence")
+        if ev:
+            source = evidence_index[ev["id"]]
+            ev.update(raw=source.get("raw"), value=source.get("value"))
+            if ev["source"].strip().lower().endswith(".pdf"):
+                pdf[ev["id"]] = source
+    confirmed = _resolve_sources(rules_revision, pdf, confirmed_sources)
+    editable = set(P0_KEYS) | set(P1_PAGINATION_KEYS)
+    unique = {}
+    protected = {i["node_id"] for i in issues if i["status"] in ("readonly_protected", "protected_blank")}
+    # 即使未启用连续空段规则，也必须与 apply_v2 的结构保护检查一致。
+    with ZipFile(io.BytesIO(raw)) as archive:
+        root = docx_reader.parse_xml(archive.read(MAIN), MAIN)
+    for nid, element in _map_document_paragraphs(root).items():
+        if _is_blank_paragraph_el(element) and _paragraph_protected_blank_tags(element):
+            protected.add(nid)
+    for n, issue in enumerate(issues, 1):
+        issue["item"] = n
+        if (issue["status"] == "different" and issue.get("actual") is None
+                and issue["key"] in {"font_zh", "font_en", "size_pt", "color", "line_spacing"}):
+            issue.update(status="needs_confirm", reason="unknown_actual")
+        ev = issue.get("evidence")
+        if ev and ev["id"] in pdf and ev["id"] not in confirmed:
+            issue["source_pending"] = True
+            if issue["status"] in ("different", "match"):
+                issue["status"] = "pending_source"
+        issue["selectable"] = bool(
+            ev and result["status"] != "failed" and issue["status"] == "different"
+            and issue["node_id"] not in protected and not _is_protected_node_id(issue["node_id"])
+            and (issue.get("action") == "delete_blank" or issue["key"] in editable)
+        )
+        key = _action_key(issue)
+        if key in unique:
+            issue["selectable"] = unique[key]["selectable"] = False
+        unique[key] = issue
+
+    for status in ("match", "different", "pending_source", "needs_confirm"):
+        result["summary"][status] = sum(i["status"] == status for i in issues)
+    result["summary"]["selectable"] = sum(i["selectable"] for i in issues)
+    result["rules_revision"] = rules_revision
+    result["pdf_sources"] = [dict(ev, confirmed=k in confirmed) for k, ev in pdf.items()]
+    result["confirmed_sources"] = {"rules_revision": rules_revision, "ids": sorted(confirmed)}
+    result["check_revision"] = result["revision"]
+    result["revision"] = _digest([result["check_revision"], result["confirmed_sources"],
+                                  [(_action_key(i), i["selectable"]) for i in issues]])
+    result["student"] = student_view(result, blocks, targets)
+    return result
+
+
+def _new_path(path: str | Path, suffix: str) -> Path:
+    requested = Path(path)
+    if (requested.suffix.lower() != suffix or requested.is_symlink()
+            or ":" in requested.name or not requested.parent.is_dir()):
+        raise ValueError(f"请选择有效的新 {suffix} 文件路径")
+    if requested.exists():
+        raise FileExistsError(f"文件已存在，不能覆盖：{requested.name}")
+    return requested.resolve()
+
+
+def plan(raw: bytes, rules_doc: dict, revision: str, items: list[int], out: str | Path,
+         targets: dict | None = None, confirmed_sources: dict | None = None) -> dict:
+    """根据当前审查和明确选中的编号生成只读计划，不接受外部传入的修改值。"""
+    if not isinstance(items, list) or any(type(n) is not int for n in items):
+        raise ValueError("选择必须为整数编号列表")
+    if not items:
+        return {"status": "cancelled"}
+    if len(set(items)) != len(items):
+        raise ValueError("选择中存在重复编号")
+    result = review(raw, rules_doc, targets, confirmed_sources)
+    if result["revision"] != revision:
+        raise ValueError("审查版本已变化，请重新检查和选择")
+    output = _new_path(out, ".docx")
+    chosen = set(items)
+    rows = {r["编号"]: r for r in result["student"]["rows"]}
+    summary = {"selected": [], "retained": [], "manual": [],
+               "随空段删除": [], "未直接修改，重新核对": [],
+               "output": output.name, "notices": result["student"]["notices"]}
+    actions = []
+    # 先确定整组删除影响，避免依赖属性和空段动作在明细中的先后顺序。
+    deleted = {i["node_id"] for i in result["issues"]
+               if i["item"] in chosen and i.get("action") == "delete_blank"}
+    edited = set()
+    for issue in result["issues"]:
+        item = issue["item"]
+        row = rows[item]
+        if item in chosen:
+            if not issue["selectable"]:
+                raise ValueError(f"第 {item} 项不允许自动修改")
+            actions.append({k: issue.get(k) for k in ("item", "node_id", "section", "key", "action")})
+            summary["selected"].append({k: row[k] for k in ("编号", "位置", "项目", "当前", "要求")})
+            if issue.get("action") != "delete_blank":
+                edited.add(issue["node_id"])
+        elif issue["node_id"] in deleted:
+            summary["随空段删除"].append({k: row[k] for k in ("编号", "位置", "项目")})
+        elif (issue.get("action") == "delete_blank"
+              and deleted.intersection(issue["actual"]["run_ids"])):
+            summary["未直接修改，重新核对"].append({k: row[k] for k in ("编号", "位置", "项目")})
+        elif issue["selectable"]:
+            summary["retained"].append({k: row[k] for k in ("编号", "位置", "项目")})
+        elif issue["status"] != "match":
+            summary["manual"].append({k: row[k] for k in ("编号", "位置", "项目", "状态", "操作")})
+    if len(actions) != len(chosen):
+        raise ValueError("选择中存在未知编号")
+    if deleted & edited:
+        raise ValueError("同一位置不能同时删除和修改")
+    document = {"status": "planned", "revision": revision, "check_revision": result["check_revision"],
+                "confirmed_sources": result["confirmed_sources"], "items": sorted(chosen),
+                "actions": actions, "output": str(output), "summary": summary}
+    document["plan_id"] = _digest(document)
+    return document
+
+
+
 def _ensure_ordered_child(parent: Any, local_name: str, order_tuple: tuple[str, ...]) -> Any:
     existing = child(parent, local_name)
     if existing is not None:
@@ -1996,6 +2371,65 @@ def _verify_readonly_parts_unchanged(src_zip: ZipFile, dest_zip: ZipFile) -> Non
             raise ValueError(f"受保护部件 {name} 发生意外变化，未输出")
 
 
+def apply_plan(raw: bytes, rules_doc: dict, revision: str, document: dict,
+               confirm_plan: str, out: str | Path, targets: dict | None = None,
+               confirmed_sources: dict | None = None) -> dict:
+    """重新生成整份计划，仅执行本次确认的动作，不信任外部文件中的目标值。"""
+    if (not isinstance(document, dict) or not confirm_plan
+            or document.get("plan_id") != confirm_plan or not document.get("items")):
+        raise ValueError("缺少有效的计划确认，请重新选择并确认")
+    fresh = plan(raw, rules_doc, revision, document["items"], out, targets, confirmed_sources)
+    if _digest(fresh) != _digest(document):
+        raise ValueError("确认范围、规则或目标路径发生变化，请重新检查")
+    actions = {_action_key(a) for a in fresh["actions"]}
+    nodes = {a[0] for a in actions}
+    after = apply_v2(raw, rules_doc, fresh["check_revision"], nodes, fresh["output"],
+                     targets, selected_actions=actions)
+    summary = fresh["summary"]
+    after["student"] = {"已改": summary["selected"], "保留": summary["retained"],
+                        "随空段删除": summary["随空段删除"],
+                        "未直接修改，重新核对": summary["未直接修改，重新核对"],
+                        "未验证或需人工处理": summary["manual"], "跳过与提示": summary["notices"],
+                        "副本": summary["output"]}
+    return after
+
+
+# 仅允许修改明确选中属性对应的 XML 字段。忽略新增的空格式容器，
+# 保留正文、共享元素中的其他属性以及未参与本次规则检查的格式。
+_EDIT_FIELDS = {
+    "font_zh": ("rFonts", "eastAsia eastAsiaTheme"),
+    "font_en": ("rFonts", "ascii hAnsi asciiTheme hAnsiTheme"),
+    "size_pt": ("sz", "val"), "bold": ("b", "val"),
+    "color": ("color", "val themeColor themeTint themeShade"),
+    "alignment": ("jc", "val"),
+    "left_indent": ("ind", "left start leftChars startChars"),
+    "right_indent": ("ind", "right end rightChars endChars"),
+    "special_indent": ("ind", "firstLine firstLineChars hanging hangingChars"),
+    "line_spacing": ("spacing", "line lineRule"),
+    "space_before": ("spacing", "before beforeLines beforeAutospacing"),
+    "space_after": ("spacing", "after afterLines afterAutospacing"),
+    **{k: (tag, "val") for k, tag in _PAGINATION_TAG_MAP.items()},
+}
+
+
+def _unselected_xml(paragraph: Any, edits: list[dict]) -> str:
+    snapshot = paragraph.cloneNode(deep=True)
+    for edit in edits:
+        tag, attrs = _EDIT_FIELDS[edit["key"]]
+        for node in list(snapshot.getElementsByTagNameNS(W, tag)):
+            for name in attrs.split():
+                _remove_w_attr(node, name)
+            # 布尔项省略 val 也代表选中的开关本身。
+            if not node.hasAttributes() and not node.hasChildNodes():
+                node.parentNode.removeChild(node)
+    for tag in ("rPr", "pPr"):
+        for node in list(snapshot.getElementsByTagNameNS(W, tag)):
+            if not node.hasAttributes() and not node.hasChildNodes():
+                node.parentNode.removeChild(node)
+    return snapshot.toxml()
+
+
+
 def apply_v2(
     raw: bytes,
     rules_doc: dict[str, Any],
@@ -2003,6 +2437,8 @@ def apply_v2(
     selected_ids: list[str] | tuple[str, ...] | set[str],
     out: str | Path,
     targets: dict[str, str] | None = None,
+    *,
+    selected_actions: set[tuple] | None = None,
 ) -> dict[str, Any]:
     """按选中节点 ID 局部修改 P0/P1 分页属性或移除普通连续空段，防误改页眉页脚与 styles.xml，执行唯一一次写后复查并独占写入。"""
     clean_targets = _validate_targets(targets)
@@ -2069,6 +2505,8 @@ def apply_v2(
     for issue in before["issues"]:
         if issue["status"] != "different" or issue["node_id"] not in chosen:
             continue
+        if selected_actions is not None and _action_key(issue) not in selected_actions:
+            continue
         if issue.get("action") == "delete_blank" or issue.get("key") in editable_keys:
             actionable_by_node.setdefault(issue["node_id"], []).append(issue)
 
@@ -2085,6 +2523,10 @@ def apply_v2(
             raise ValueError(f"节点 {nid} 不存在可修改的 P0/P1 差异项")
         safe_chosen.add(nid)
 
+    if selected_actions is not None:
+        actual_actions = {_action_key(i) for group in actionable_by_node.values() for i in group}
+        if skipped_selected or actual_actions != selected_actions:
+            raise ValueError("所选动作已无法完整执行，未输出副本")
     if not safe_chosen:
         reasons = ", ".join(f"{s['node_id']}({s['reason']})" for s in skipped_selected)
         raise ValueError(f"选中的目标均不可安全修改，未生成副本：{reasons}")
@@ -2137,6 +2579,10 @@ def apply_v2(
     for nid in before_non_body_by_id:
         old_to_new_id[nid] = nid
 
+    protected_xml = {
+        nid: _unselected_xml(node_map[nid], actionable_by_node[nid])
+        for nid in edit_ids if selected_actions is not None
+    }
     # 先执行属性编辑（此时 node_map 中的 DOM 引用与原节点 ID 完全对应）
     edited_keys: set[tuple[str, str]] = set()
     for nid in sorted(edit_ids):
@@ -2181,6 +2627,10 @@ def apply_v2(
 
     # 基于存活序列的稳定写后 XML 复查（禁止对删除场景做等长下标 zip）
     saved_node_map = _map_document_paragraphs(saved_doc_el)
+    for nid, expected_xml in protected_xml.items():
+        saved = saved_node_map.get(old_to_new_id[nid])
+        if saved is None or _unselected_xml(saved, actionable_by_node[nid]) != expected_xml:
+            raise ValueError("选中位置的原文或未选格式发生意外变化，未输出副本")
     after_body_seq = [
         (nid, el.toxml()) for nid, el in saved_node_map.items() if nid.startswith("p:")
     ]
@@ -2297,20 +2747,48 @@ def apply_v2(
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
-    for cmd in ("check", "apply"):
+    for cmd in ("check", "review", "plan", "apply"):
         action = sub.add_parser(cmd)
         action.add_argument("docx", type=Path)
         action.add_argument("--rules", type=Path, required=True)
         action.add_argument("--targets", type=Path, default=None)
-        if cmd == "apply":
+        if cmd in ("review", "plan", "apply"):
+            action.add_argument("--confirmed-sources", type=Path)
+        if cmd in ("plan", "apply"):
             action.add_argument("--revision", required=True)
-            action.add_argument("--ids", nargs="+", required=True)
             action.add_argument("--out", type=Path, required=True)
+        if cmd == "plan":
+            action.add_argument("--items", nargs="*", type=int, required=True)
+            action.add_argument("--save-plan", type=Path, required=True)
+        if cmd == "apply":
+            group = action.add_mutually_exclusive_group(required=True)
+            group.add_argument("--ids", nargs="+")
+            group.add_argument("--plan", type=Path)
+            action.add_argument("--confirm-plan")
     args = parser.parse_args(argv)
     if args.docx.suffix.lower() != ".docx":
         raise ValueError("仅支持 DOCX 文件")
     raw = args.docx.read_bytes()
-    if args.targets is not None:
+    if args.cmd == "apply" and args.ids and (args.confirm_plan is not None or args.confirmed_sources):
+        raise ValueError("整段兼容接口不能与选择计划或确认参数混用")
+    if args.cmd in ("review", "plan") or (args.cmd == "apply" and args.plan):
+        rules_doc = rules_mod.load_rules(args.rules)
+        targets = json.loads(args.targets.read_text(encoding="utf-8-sig")) if args.targets else None
+        sources = json.loads(args.confirmed_sources.read_text(encoding="utf-8-sig")) if args.confirmed_sources else None
+        if args.confirmed_sources and not isinstance(sources, dict):
+            raise ValueError("确认清单必须为 JSON 对象")
+        if args.cmd == "review":
+            result = review(raw, rules_doc, targets, sources)
+        elif args.cmd == "apply":
+            document = json.loads(args.plan.read_text(encoding="utf-8-sig"))
+            result = apply_plan(raw, rules_doc, args.revision, document, args.confirm_plan,
+                                args.out, targets, sources)
+        else:
+            result = plan(raw, rules_doc, args.revision, args.items, args.out, targets, sources)
+            if result["status"] == "planned":
+                with _new_path(args.save_plan, ".json").open("x", encoding="utf-8") as dest:
+                    json.dump(result, dest, ensure_ascii=False, indent=2)
+    elif args.targets is not None:
         rules_doc = rules_mod.load_rules(args.rules)
         targets = json.loads(args.targets.read_text(encoding="utf-8-sig"))
         if args.cmd == "check":

@@ -1,6 +1,6 @@
 # 格式配置填写说明
 
-本说明用于指导从教师提供的模板或规范材料填写课程格式配置。填好的同一份 JSON 文件直接传给 `scripts/report.py check` 和 `apply` 的 `--rules` 参数，无需二次转换。
+本说明用于指导从教师提供的模板或规范材料填写课程格式配置。填好的同一份 JSON 文件直接传给 `scripts/report.py review` 、plan 和 apply --plan 的 `--rules` 参数，无需二次转换。
 
 ## 1. 复制与直接使用
 
@@ -22,7 +22,7 @@
 ## 3. 实测、明文与逐项证据
 
 - **每条生效规则都必须有对应证据**：在 `objects.<object_id>.<section>.<key>` 填入非空值时，必须在 `evidences` 中提供对象、分组、键、类型和值均匹配的记录。
-- 每条证据包含 10 个字段：`id`（唯一）、`object_id`、`section`、`key`、`value`（规范化值）、`raw`（教师原文或实测描述）、`origin`（`explicit` 教师明文 / `implicit` 模板对象实际排版 / `inferred` 模型推断）、`source`（教师文件名）、`locator`（具体位置，如 `p:8`、批注编号、页码）、`overridden_by`（被覆盖时填胜出证据 `id`，否则 `null`）。
+- 每条证据包含 10 个字段：`id`（唯一）、`object_id`、`section`、`key`、`value`（规范化值）、`raw`（教师原文或实测描述）、`origin`（`explicit` 教师明文 / `implicit` 模板对象实际排版 / `inferred` 模型推断）、`source`（教师文件名）、`locator`（具体位置，如章节及原文开头、表格行列、批注或可验证的页码）、`overridden_by`（被覆盖时填胜出证据 `id`，否则 `null`）。
 - **明文优先于实测**：明确描述对应对象的教师文字或批注记为 `explicit`，优先于模板对象自身排版 `implicit`。说明文字自身的字体字号不代表它所要求的目标样式，必须分开记录并保留 `overridden_by`。
 - **只有 Word 模板时**：没有单独文字说明的情况下，读取相应对象具有代表性的实际排版，记为 `implicit` 证据并写清定位。程序无法自动核实原文是否真实，填写时必须回到教师材料定位核实。
 
@@ -60,10 +60,12 @@
       "raw": "有效字号 12 磅",
       "origin": "implicit",
       "source": "示例模板.docx",
-      "locator": "p:8",
+      "locator": "第 1 章的首个示范段落",
       "overridden_by": null
     }
   ],
   "conflicts": []
 }
 ```
+
+PDF 证据保留带扩展名的真实文件名。确认范围另存于本轮来源清单，不要改写教师依据。模板实测要能定位到具体段落，内部段号不能单独充当展示位置。
