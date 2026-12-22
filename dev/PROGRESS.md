@@ -140,3 +140,9 @@
   - `dev/tools.py`、`SKILL.md` 与测试：打包清单由 7 个文件扩展为 9 个文件（纳入 `scripts/read.py`、`scripts/read_detail.py`）；更新 `SKILL.md` 及 `test_docx_objects.py`、`test_docx_reader.py`、`test_tools.py` 全部切至两个独立工具入口。
 - **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量 80 项单元测试全部通过（`Ran 80 tests in 3.424s - OK`），9 文件压缩包清单与 CRC 复查通过；`printf '\n' | python3 dev/tools.py demo` 退出 0。
 - **未验证项**　仍待在 WorkBuddy 客户端实机验证 `scripts/read.py` / `scripts/read_detail.py` 交互协作流程、在 Word / WPS 中核对副本视觉排版，以及在 Windows 环境实测 `.doc` 自动转换路径。
+
+
+## 2026-12-22 · 18 修复分节类型覆盖与 `read.py` 默认字段瘦身
+
+- **问题发现与改动**　在只读实测大型真实样本时发现 `docx_reader.iter_parsed_objects` 中分节字典的 `type`（如 `nextPage`）覆盖了对象类型 `type: "section"`，并观察到 `read.py` 输出中有大量主文档默认位置和常态布尔/空数组重复字段。现已修复分节对象固定输出 `type: "section"` 并将分节符类型保留在 `section_type` 中；同时优化 `read.py` 仅在非默认时输出 `location`、`truncated`/`total_chars`、`writable: false`、`flags` 及不重复 `style_name`，并在 `SKILL.md` 说明缺省约定，在 `test_docx_objects.py` 补充 `test_section_type_not_overwritten` 回归测试。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests`、`python3 dev/tools.py pack`（含当前工作区全部 88 项单元测试及 9 文件压缩包清单/CRC 核验）与 `printf '\n' | python3 dev/tools.py demo` 均退出 0；真实大文档（940 段 / 47 表 / 44 图）只读核验 `summary.counts` 准确显示 `section: 1`，`read.py` 输出体积由 `427,509 B` 压降至 `247,277 B`（估算 token 由约 12.7 万降至约 7.5 万）。

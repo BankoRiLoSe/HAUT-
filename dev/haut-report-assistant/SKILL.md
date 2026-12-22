@@ -34,7 +34,7 @@ description: HAUT 软件专业课设报告格式审查与交互式局部修改�
 
 ## 3. 只读检查报告（P0 与 P1）
 
-1. 简单读取：`python "scripts/read.py" "报告.docx"`。报告每段预览最多 100 字，`total_chars` 为原长。按 `format_id` 查 `formats`，结合位置、样式、上下文和指导手册识别业务对象，不把相同格式当作相同业务类型。
+1. 简单读取：`python "scripts/read.py" "报告.docx"`。报告每段预览最多 100 字，仅超长截断时输出 `truncated: true` 与 `total_chars`；段落默认可写且位于主文档第 1 节（仅不可写时输出 `writable: false` 与 `protection`，仅非默认位置、非空 `flags` 或非默认 `style` 时输出对应字段）。按 `format_id` 查 `formats`，结合位置、样式、上下文和指导手册识别业务对象，不把相同格式当作相同业务类型。
    对混合格式、截断段落或需要核实修订的位置，调用精确读取：`python "scripts/read_detail.py" "报告.docx" --ids "p:2,t:1/r:1/c:1/p:1"`。仅传本次读取存在的对象编号，核对两次 `sha256` 一致。查看脚注、尾注或批注时，按 `children` 回查子对象。检查和写回始终读取完整原文。
    两个读取工具都会输出 UTF-8 JSON 中的 `status` 和 `warnings`，非零退出也要查看输出。`success`（退出码 0）表示读取完整，已识别的修订仅作提示；`partial`（2）表示局部遗漏，按诊断的 `code`、`location`、`reason` 说明受影响位置，只使用可靠内容，不得写入 `writable=false` 的段落，按 `protection` 说明原因；`failed`（1）表示文档无效、正文整体漏读或明细编号无效，停止当前操作，核对文档或重新获取编号。合法空文档和可识别的纯图片文档不算漏读。
 2. 根据学生确认的对象映射生成 `targets.json`，精确结构为扁平字典 `{ "<node_id>": "<object_id>" }`（例如 `{"p:2": "body", "p:5": "heading_1", "t:1/r:3/c:1/p:1": "table_text"}`）。节点编号使用 `p:<n>`、`t:<ti>/r:<ri>/c:<ci>/p:<pi>`、`tbx:<bi>/p:<pi>`、`hdr:<si>/p:<pi>`、`ftr:<si>/p:<pi>`。
