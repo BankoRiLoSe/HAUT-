@@ -211,7 +211,10 @@ class TestReportV2(unittest.TestCase):
                              src.read(name).replace(b"footer1.xml", b"custom.xml"))
             dst.writestr("unknown.bin", b"opaque")
         raw = buf.getvalue()
-        rules = _make_rules({"size_pt": 12})
+        rules = _make_rules(
+            {"size_pt": 12},
+            extra_objects={"document": {"constraints": {"extra_blank_lines": True}}},
+        )
         targets = {"p:4": "body", "p:5": "body"}
         before = report.check_v2(raw, rules, targets)
         args = (raw, rules, before["revision"], ["p:2", "p:4"])
@@ -561,6 +564,11 @@ class TestReportV2(unittest.TestCase):
                         "caption_position": "above",
                     }
                 },
+                "document": {
+                    "constraints": {
+                        "extra_blank_lines": True,
+                    }
+                },
             },
         )
         targets = {
@@ -661,7 +669,10 @@ class TestReportV2(unittest.TestCase):
             "commentRangeEnd": '<w:p><w:commentRangeEnd w:id="0"/></w:p>',
         }
         self.assertEqual(tuple(tag_snippets.keys()), report.PROTECTED_BLANK_TAGS)
-        rules_doc = _make_rules({})
+        rules_doc = _make_rules(
+            {},
+            extra_objects={"document": {"constraints": {"extra_blank_lines": True}}},
+        )
 
         for tag, snippet in tag_snippets.items():
             with self.subTest(tag=tag):
@@ -747,7 +758,12 @@ class TestReportV2(unittest.TestCase):
                     "constraints": {
                         "starts_new_page": True,
                     },
-                }
+                },
+                "document": {
+                    "constraints": {
+                        "extra_blank_lines": True,
+                    }
+                },
             },
         )
         targets = {"p:1": "heading_1", "p:5": "code", "p:6": "body"}
@@ -819,7 +835,10 @@ class TestReportV2(unittest.TestCase):
             zf.writestr("word/_rels/document.xml.rels", RELS_XML)
         raw = buf.getvalue()
 
-        rules_doc = _make_rules({})
+        rules_doc = _make_rules(
+            {},
+            extra_objects={"document": {"constraints": {"extra_blank_lines": True}}},
+        )
         targets = {"p:1": "body", "p:5": "code", "p:6": "body", "t:1/r:1/c:1/p:1": "table_text"}
         before = report.check_v2(raw, rules_doc, targets=targets)
         out = self.tmp / "surviving_verified.docx"
@@ -858,6 +877,754 @@ class TestReportV2(unittest.TestCase):
                 self.assertEqual(ET.tostring(old_el), ET.tostring(new_el))
             # 表格 XML 也严格不变
             self.assertEqual(ET.tostring(old_body.find(W + "tbl")), ET.tostring(new_body.find(W + "tbl")))
+
+    def test_evidenced_zero_false_rules_and_disabled_toc_comparison(self):
+        raw = _make_docx(
+            """
+            <w:p>
+              <w:pPr><w:spacing w:before="120" w:after="60"/></w:pPr>
+              <w:r><w:rPr><w:sz w:val="21"/><w:b/></w:rPr><w:t>1 绪论......1</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+              <w:r><w:t>1 系统概述</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:pPr><w:spacing w:before="1" w:after="0"/></w:pPr>
+              <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>合规正文段</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:pPr><w:spacing w:before="120"/></w:pPr>
+              <w:r><w:rPr><w:sz w:val="21"/><w:b/></w:rPr><w:t>不合规正文段</w:t></w:r>
+            </w:p>
+            """
+        )
+        targets = {"p:1": "toc_body", "p:2": "heading_1", "p:3": "body", "p:4": "body"}
+        rules_zero = _make_rules(
+            {"size_pt": 12, "bold": False, "space_before": 0},
+            extra_objects={
+                "toc_body": {
+                    "format": {"bold": False, "space_before": 0},
+                    "constraints": {"toc_entry": False},
+                },
+                "heading_1": {
+                    "constraints": {"toc_entry": True},
+                },
+            },
+        )
+        rules_pt = _make_rules(
+            {"size_pt": 12, "bold": False, "space_before": {"pt": 0}},
+            extra_objects={
+                "toc_body": {
+                    "format": {"bold": False, "space_before": {"pt": 0}},
+                    "constraints": {"toc_entry": False},
+                },
+                "heading_1": {
+                    "constraints": {"toc_entry": True},
+                },
+            },
+        )
+
+        res_zero = report.check_v2(raw, rules_zero, targets=targets)
+        res_pt = report.check_v2(raw, rules_pt, targets=targets)
+        by_pair_zero = {(i["node_id"], i["key"]): i for i in res_zero["issues"]}
+        by_pair_pt = {(i["node_id"], i["key"]): i for i in res_pt["issues"]}
+
+        self.assertEqual(set(by_pair_zero.keys()), set(by_pair_pt.keys()))
+        # 合规正文段：12 磅、不加粗、段前 0.05pt（在 TOL_PT=0.05 容差内）均匹配
+        self.assertEqual(by_pair_zero[("p:3", "size_pt")]["status"], "match")
+        self.assertEqual(by_pair_zero[("p:3", "size_pt")]["actual"], 12.0)
+        self.assertEqual(by_pair_zero[("p:3", "bold")]["status"], "match")
+        self.assertEqual(by_pair_zero[("p:3", "bold")]["expected"], False)
+        self.assertEqual(by_pair_zero[("p:3", "space_before")]["status"], "match")
+        self.assertEqual(by_pair_zero[("p:3", "space_before")]["actual"]["pt"], 0.05)
+        self.assertEqual(by_pair_zero[("p:3", "space_before")]["expected"], 0)
+
+        # 不合规正文段：10.5 磅、加粗、段前 6pt 均为 different，且与 {"pt": 0} 规则判定一致
+        for key in ("size_pt", "bold", "space_before"):
+            self.assertEqual(by_pair_zero[("p:4", key)]["status"], "different")
+            self.assertEqual(by_pair_zero[("p:4", key)]["status"], by_pair_pt[("p:4", key)]["status"])
+            self.assertEqual(by_pair_zero[("p:4", key)]["actual"], by_pair_pt[("p:4", key)]["actual"])
+        self.assertEqual(by_pair_zero[("p:4", "size_pt")]["actual"], 10.5)
+        self.assertIs(by_pair_zero[("p:4", "bold")]["actual"], True)
+        self.assertEqual(by_pair_zero[("p:4", "space_before")]["actual"]["pt"], 6.0)
+
+        # 显式关闭 toc_body.constraints.toc_entry=False：仍检查 toc_body 的 bold 和 space_before，但跳过目录比对
+        self.assertEqual(by_pair_zero[("p:1", "bold")]["status"], "different")
+        self.assertEqual(by_pair_zero[("p:1", "space_before")]["status"], "different")
+        self.assertEqual([i for i in res_zero["issues"] if i["key"] == "toc_entry"], [])
+
+        # 每个问题条目都能显示对应证据 id、source 与 locator
+        self.assertTrue(res_zero["issues"])
+        for issue in res_zero["issues"]:
+            ev = issue["evidence"]
+            self.assertIsInstance(ev, dict)
+            self.assertTrue(ev["id"])
+            self.assertEqual(ev["source"], "测试规范")
+            self.assertTrue(ev["locator"])
+
+    def test_empty_deleted_null_and_disabled_rules_trigger_no_defaults(self):
+        raw = _make_docx(
+            """
+            <w:p><w:r><w:t>1 错误目录......1</w:t></w:r></w:p>
+            <w:p>
+              <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+              <w:r><w:t>1 真实标题</w:t></w:r>
+            </w:p>
+            <w:p/>
+            <w:p/>
+            <w:p><w:r><w:t>图 1-1 错误位置图题</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing/></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>单元格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>表 1-1 错误位置表题</w:t></w:r></w:p>
+            """
+        )
+        targets = {
+            "p:1": "toc_body",
+            "p:2": "heading_1",
+            "p:5": "figure_caption",
+            "p:6": "figure",
+            "p:7": "table_caption",
+        }
+        old_full = _make_rules(
+            {},
+            extra_objects={
+                "figure_caption": {"constraints": {"caption_position": "below"}},
+                "table_caption": {"constraints": {"caption_position": "above"}},
+                "toc_body": {"constraints": {"toc_entry": True}},
+                "heading_1": {
+                    "constraints": {
+                        "toc_entry": True,
+                        "starts_new_page": True,
+                        "no_orphan_heading": True,
+                        "number_pattern": r"^\d+\s+\S+",
+                    }
+                },
+                "document": {"constraints": {"extra_blank_lines": True}},
+            },
+        )
+        residual_evidences = old_full["evidences"]
+
+        cases = {
+            "empty": {"objects": {}, "evidences": [], "conflicts": []},
+            "deleted_with_residual_evidences": {
+                "objects": {},
+                "evidences": residual_evidences,
+                "conflicts": [],
+            },
+            "null_with_residual_evidences": {
+                "objects": {
+                    "figure_caption": {"constraints": {"caption_position": None}},
+                    "table_caption": {"constraints": {"caption_position": None}},
+                    "toc_body": {"constraints": {"toc_entry": None}},
+                    "heading_1": {
+                        "constraints": {
+                            "toc_entry": None,
+                            "starts_new_page": None,
+                            "no_orphan_heading": None,
+                            "number_pattern": None,
+                        }
+                    },
+                    "document": {"constraints": {"extra_blank_lines": None}},
+                },
+                "evidences": residual_evidences,
+                "conflicts": [],
+            },
+            "explicitly_disabled": _make_rules(
+                {},
+                extra_objects={
+                    "figure_caption": {"constraints": {"caption_position": False}},
+                    "table_caption": {"constraints": {"caption_position": False}},
+                    "toc_body": {"constraints": {"toc_entry": False}},
+                    "heading_1": {
+                        "constraints": {
+                            "toc_entry": False,
+                            "starts_new_page": False,
+                            "no_orphan_heading": False,
+                            "number_pattern": False,
+                        }
+                    },
+                    "document": {"constraints": {"extra_blank_lines": False}},
+                },
+            ),
+        }
+
+        for name, rules_doc in cases.items():
+            with self.subTest(case=name):
+                res = report.check_v2(raw, rules_doc, targets=targets)
+                self.assertEqual(res["issues"], [])
+                self.assertEqual(
+                    [i for i in res["issues"] if i.get("action") == "delete_blank"], []
+                )
+                self.assertEqual(res["summary"]["needs_render_review"], 0)
+                self.assertIs(res["summary"]["has_effective_rules"], False)
+                self.assertEqual(res["summary"]["effective_rules"], 0)
+                self.assertEqual(res["summary"]["match"], 0)
+                self.assertIn("无生效检查规则", res["scope"])
+
+        # page_break_before=True 同时显式关闭 starts_new_page=False 时，不补发 needs_render_review
+        rules_no_render = _make_rules(
+            {},
+            extra_objects={
+                "heading_1": {
+                    "format": {"page_break_before": True},
+                    "constraints": {"starts_new_page": False, "no_orphan_heading": False},
+                }
+            },
+        )
+        res_no_render = report.check_v2(raw, rules_no_render, targets=targets)
+        self.assertEqual(res_no_render["summary"]["needs_render_review"], 0)
+        self.assertEqual(
+            [i["key"] for i in res_no_render["issues"]], ["page_break_before"]
+        )
+
+    def test_explicit_toggle_isolation_and_empty_blank_counterexample(self):
+        raw = _make_docx(
+            """
+            <w:p><w:r><w:t>1 错误目录......1</w:t></w:r></w:p>
+            <w:p>
+              <w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+              <w:r><w:t>1 真实标题</w:t></w:r>
+            </w:p>
+            <w:p/>
+            <w:p/>
+            <w:p><w:r><w:t>图 1-1 错误位置图题</w:t></w:r></w:p>
+            <w:p><w:r><w:drawing/></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>单元格</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>表 1-1 错误位置表题</w:t></w:r></w:p>
+            """
+        )
+        targets = {
+            "p:1": "toc_body",
+            "p:2": "heading_1",
+            "p:5": "figure_caption",
+            "p:6": "figure",
+            "p:7": "table_caption",
+        }
+
+        # 仅开启 caption_position
+        cap_rules = _make_rules(
+            {},
+            extra_objects={
+                "figure_caption": {"constraints": {"caption_position": "below"}},
+                "table_caption": {"constraints": {"caption_position": "above"}},
+            },
+        )
+        cap_res = report.check_v2(raw, cap_rules, targets=targets)
+        self.assertEqual({i["key"] for i in cap_res["issues"]}, {"caption_position"})
+        self.assertEqual({i["node_id"] for i in cap_res["issues"]}, {"p:5", "p:7"})
+
+        # 仅开启 toc_entry
+        toc_rules = _make_rules(
+            {},
+            extra_objects={"toc_body": {"constraints": {"toc_entry": True}}},
+        )
+        toc_res = report.check_v2(raw, toc_rules, targets=targets)
+        self.assertEqual({i["key"] for i in toc_res["issues"]}, {"toc_entry"})
+        self.assertEqual({i["node_id"] for i in toc_res["issues"]}, {"p:1"})
+
+        # 仅开启 document.constraints.extra_blank_lines
+        blank_rules = _make_rules(
+            {},
+            extra_objects={"document": {"constraints": {"extra_blank_lines": True}}},
+        )
+        blank_res = report.check_v2(raw, blank_rules, targets=targets)
+        self.assertEqual(
+            {i["key"] for i in blank_res["issues"]},
+            {"consecutive_blank", "protected_blank"},
+        )
+        self.assertEqual(
+            {i["node_id"] for i in blank_res["issues"] if i.get("action") == "delete_blank"},
+            {"p:3", "p:4"},
+        )
+        for issue in blank_res["issues"]:
+            self.assertIsNotNone(issue["evidence"])
+            self.assertEqual(issue["evidence"]["source"], "测试规范")
+
+        # 空表反例：未开启空段检测时无空段问题，且直接指定空段 ID 给 apply_v2 拒写且不生成副本
+        empty_rules = {"objects": {}, "evidences": [], "conflicts": []}
+        empty_res = report.check_v2(raw, empty_rules, targets=targets)
+        self.assertEqual(empty_res["issues"], [])
+        self.assertIs(empty_res["summary"]["has_effective_rules"], False)
+        out = self.tmp / "empty_blank_refused.docx"
+        with self.assertRaises(ValueError):
+            report.apply_v2(raw, empty_rules, empty_res["revision"], ["p:3"], out, targets=targets)
+        self.assertFalse(out.exists())
+
+    def test_diagnostics_unchecked_extensions_readonly_recognize_only_and_unknown_targets(self):
+        raw = _make_docx(
+            """
+            <w:p>
+              <w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>正文段落</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:r><w:rPr><w:sz w:val="44"/></w:rPr><w:t>课程设计报告封面标题</w:t></w:r>
+            </w:p>
+            """
+        )
+        rules_doc = {
+            "objects": {
+                "body": {
+                    "format": {
+                        "font_zh": "宋体",       # 缺证
+                        "size_pt": 12,          # 冲突
+                        "size_ppt": 12,         # 未知扩展属性
+                    }
+                },
+                "custom_epigraph": {
+                    "format": {
+                        "size_pt": 11,          # 未知扩展对象
+                    }
+                },
+                "header": {
+                    "format": {
+                        "size_pt": 10.5,        # 只读保护对象
+                    }
+                },
+                "footer": {
+                    "format": {
+                        "size_pt": 10.5,        # 只读保护对象
+                    }
+                },
+                "cover_title": {
+                    "format": {
+                        "size_pt": 22,          # 仅识别对象
+                    }
+                },
+            },
+            "evidences": [
+                {
+                    "id": "ev-cf-1",
+                    "object_id": "body",
+                    "section": "format",
+                    "key": "size_pt",
+                    "value": 12,
+                    "raw": "小四",
+                    "origin": "explicit",
+                    "source": "规范A",
+                    "locator": "第1条",
+                    "overridden_by": None,
+                },
+                {
+                    "id": "ev-cf-2",
+                    "object_id": "body",
+                    "section": "format",
+                    "key": "size_pt",
+                    "value": 10.5,
+                    "raw": "五号",
+                    "origin": "explicit",
+                    "source": "规范B",
+                    "locator": "第2条",
+                    "overridden_by": None,
+                },
+                {
+                    "id": "ev-hdr",
+                    "object_id": "header",
+                    "section": "format",
+                    "key": "size_pt",
+                    "value": 10.5,
+                    "raw": "五号",
+                    "origin": "explicit",
+                    "source": "规范A",
+                    "locator": "第3条",
+                    "overridden_by": None,
+                },
+                {
+                    "id": "ev-ftr",
+                    "object_id": "footer",
+                    "section": "format",
+                    "key": "size_pt",
+                    "value": 10.5,
+                    "raw": "五号",
+                    "origin": "explicit",
+                    "source": "规范A",
+                    "locator": "第4条",
+                    "overridden_by": None,
+                },
+                {
+                    "id": "ev-cover",
+                    "object_id": "cover_title",
+                    "section": "format",
+                    "key": "size_pt",
+                    "value": 22,
+                    "raw": "二号",
+                    "origin": "explicit",
+                    "source": "规范A",
+                    "locator": "第5条",
+                    "overridden_by": None,
+                },
+            ],
+            "conflicts": [],
+        }
+        targets = {
+            "p:1": "body",
+            "p:2": "cover_title",
+            "hdr:1/p:1": "header",
+            "ftr:1/p:1": "footer",
+        }
+        res = report.check_v2(raw, rules_doc, targets=targets)
+
+        # 上述项目均不得计作 match，且无可执行生效规则
+        self.assertEqual(res["summary"]["match"], 0)
+        self.assertIs(res["summary"]["has_effective_rules"], False)
+        self.assertEqual(res["summary"]["effective_rules"], 0)
+        self.assertEqual(res["summary"]["conflicts"], 1)
+        self.assertEqual(res["summary"]["unchecked_rules"], len(res["unchecked_rules"]))
+        self.assertIn("无生效检查规则", res["scope"])
+
+        diag_pairs = {(d["path"], d["reason"]) for d in res["rule_diagnostics"]}
+        self.assertEqual(
+            diag_pairs,
+            {
+                ("body.format.font_zh", "missing_evidence"),
+                ("body.format.size_pt", "conflict"),
+                ("body.format.size_ppt", "unknown_key"),
+                ("custom_epigraph.format.size_pt", "unknown_object"),
+            },
+        )
+        unchecked_pairs = {(u["path"], u["reason"]) for u in res["unchecked_rules"]}
+        self.assertEqual(
+            unchecked_pairs,
+            diag_pairs
+            | {
+                ("header.format.size_pt", "unsupported_check"),
+                ("footer.format.size_pt", "unsupported_check"),
+                ("cover_title.format.size_pt", "unsupported_check"),
+            },
+        )
+        skipped_rule_pairs = {
+            (s["path"], s["reason"]) for s in res["skipped"] if s.get("node_id") is None
+        }
+        self.assertEqual(skipped_rule_pairs, unchecked_pairs)
+
+        issue_by_node = {i["node_id"]: i["status"] for i in res["issues"]}
+        self.assertEqual(issue_by_node["hdr:1/p:1"], "readonly_protected")
+        self.assertEqual(issue_by_node["ftr:1/p:1"], "readonly_protected")
+        self.assertEqual(issue_by_node["p:2"], "recognize_only")
+        self.assertNotIn("p:1", issue_by_node)
+
+        # 不阻塞无关有效规则：增补有据的 body.format.bold=False 时该项正常检查，其余问题项仍不计入 match
+        rules_with_valid = json.loads(json.dumps(rules_doc, ensure_ascii=False))
+        rules_with_valid["objects"]["body"]["format"]["bold"] = False
+        rules_with_valid["evidences"].append(
+            {
+                "id": "ev-bold",
+                "object_id": "body",
+                "section": "format",
+                "key": "bold",
+                "value": False,
+                "raw": "不加粗",
+                "origin": "explicit",
+                "source": "规范A",
+                "locator": "第6条",
+                "overridden_by": None,
+            }
+        )
+        res_valid = report.check_v2(raw, rules_with_valid, targets=targets)
+        self.assertIs(res_valid["summary"]["has_effective_rules"], True)
+        self.assertEqual(res_valid["summary"]["effective_rules"], 1)
+        self.assertEqual(res_valid["summary"]["match"], 1)
+
+        # 未知 targets 映射（含不存在对象名及配置中出现的自定义扩展对象名）仍抛 ValueError
+        for bad_obj in ("nonexistent_object", "custom_epigraph"):
+            with self.subTest(bad_obj=bad_obj):
+                with self.assertRaises(ValueError):
+                    report.check_v2(raw, rules_doc, targets={"p:1": bad_obj})
+
+    def test_apply_v2_refusal_scenarios_zero_copy_creations(self):
+        out_dir = self.tmp / "refusal_outputs"
+        out_dir.mkdir()
+        orig_open = Path.open
+        copy_writes: list[Path] = []
+
+        def spy_open(path_self, mode="r", *args, **kwargs):
+            if "x" in mode or "w" in mode:
+                copy_writes.append(path_self)
+            return orig_open(path_self, mode, *args, **kwargs)
+
+        raw = _make_docx(
+            """
+            <w:p><w:r><w:rPr><w:sz w:val="21"/></w:rPr><w:t>待改正文</w:t></w:r></w:p>
+            <w:p/>
+            <w:p/>
+            <w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>已合规正文</w:t></w:r></w:p>
+            <w:p><w:r><w:t>封面标题</w:t></w:r></w:p>
+            """
+        )
+        targets = {"p:1": "body", "p:4": "body", "p:5": "cover_title"}
+
+        with mock.patch.object(Path, "open", new=spy_open), mock.patch.object(
+            report, "_copy_docx_parts", wraps=report._copy_docx_parts
+        ) as spy_copy:
+            # 1) 检查后删除目标规则并沿用旧写入令牌 -> revision 失效拒写
+            rules_before = _make_rules({"size_pt": 12})
+            checked = report.check_v2(raw, rules_before, targets=targets)
+            rules_deleted = {
+                "objects": {},
+                "evidences": rules_before["evidences"],
+                "conflicts": [],
+            }
+            with self.assertRaisesRegex(ValueError, "重新检查"):
+                report.apply_v2(
+                    raw,
+                    rules_deleted,
+                    checked["revision"],
+                    ["p:1"],
+                    out_dir / "stale_deleted.docx",
+                    targets=targets,
+                )
+            rules_ev_removed = {
+                "objects": rules_before["objects"],
+                "evidences": [],
+                "conflicts": [],
+            }
+            with self.assertRaisesRegex(ValueError, "重新检查"):
+                report.apply_v2(
+                    raw,
+                    rules_ev_removed,
+                    checked["revision"],
+                    ["p:1"],
+                    out_dir / "stale_ev_removed.docx",
+                    targets=targets,
+                )
+
+            # 2) 无论 extra_blank_lines 是否开启，直接指定含 11 类受保护标签的空段均拒写
+            tag_snippets = {
+                "sectPr": "<w:p><w:pPr><w:sectPr/></w:pPr></w:p>",
+                "br": "<w:p><w:r><w:br/></w:r></w:p>",
+                "drawing": "<w:p><w:r><w:drawing/></w:r></w:p>",
+                "pict": "<w:p><w:r><w:pict/></w:r></w:p>",
+                "object": "<w:p><w:r><w:object/></w:r></w:p>",
+                "fldChar": '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:p>',
+                "instrText": "<w:p><w:r><w:instrText> PAGE </w:instrText></w:r></w:p>",
+                "bookmarkStart": '<w:p><w:bookmarkStart w:id="0" w:name="bm1"/></w:p>',
+                "bookmarkEnd": '<w:p><w:bookmarkEnd w:id="0"/></w:p>',
+                "commentRangeStart": '<w:p><w:commentRangeStart w:id="0"/></w:p>',
+                "commentRangeEnd": '<w:p><w:commentRangeEnd w:id="0"/></w:p>',
+            }
+            self.assertEqual(tuple(tag_snippets.keys()), report.PROTECTED_BLANK_TAGS)
+            rules_off = _make_rules({"size_pt": 12})
+            rules_on = _make_rules(
+                {"size_pt": 12},
+                extra_objects={"document": {"constraints": {"extra_blank_lines": True}}},
+            )
+            for tag, snippet in tag_snippets.items():
+                raw_prot = _make_docx(
+                    f"<w:p><w:r><w:rPr><w:sz w:val='21'/></w:rPr><w:t>正文</w:t></w:r></w:p>{snippet}<w:p/>"
+                )
+                for mode_name, rdoc in (("off", rules_off), ("on", rules_on)):
+                    with self.subTest(tag=tag, extra_blank=mode_name):
+                        chk = report.check_v2(raw_prot, rdoc, targets={"p:1": "body"})
+                        with self.assertRaisesRegex(ValueError, "受保护结构节点"):
+                            report.apply_v2(
+                                raw_prot,
+                                rdoc,
+                                chk["revision"],
+                                ["p:2"],
+                                out_dir / f"prot_{tag}_{mode_name}.docx",
+                                targets={"p:1": "body"},
+                            )
+                        # 即便同时选中一个合法可改段，只要包含受保护空段也必须整次拒写
+                        with self.assertRaisesRegex(ValueError, "受保护结构节点"):
+                            report.apply_v2(
+                                raw_prot,
+                                rdoc,
+                                chk["revision"],
+                                ["p:1", "p:2"],
+                                out_dir / f"prot_mix_{tag}_{mode_name}.docx",
+                                targets={"p:1": "body"},
+                            )
+
+            # 3) 未开启 extra_blank_lines 时直接指定普通连续空段拒写
+            for blank_rules in (
+                {"objects": {}, "evidences": [], "conflicts": []},
+                _make_rules({}, extra_objects={"document": {"constraints": {"extra_blank_lines": False}}}),
+            ):
+                chk_blank = report.check_v2(raw, blank_rules, targets=targets)
+                with self.assertRaises(ValueError):
+                    report.apply_v2(
+                        raw,
+                        blank_rules,
+                        chk_blank["revision"],
+                        ["p:2"],
+                        out_dir / "plain_blank_off.docx",
+                        targets=targets,
+                    )
+
+            # 4) 指定页眉页脚或只读对象拒写
+            hf_targets = {"hdr:1/p:1": "header", "ftr:1/p:1": "footer", "p:1": "header"}
+            chk_hf = report.check_v2(raw, rules_before, targets=hf_targets)
+            for bad_id in ("hdr:1/p:1", "ftr:1/p:1", "p:1"):
+                with self.assertRaises(ValueError):
+                    report.apply_v2(
+                        raw,
+                        rules_before,
+                        chk_hf["revision"],
+                        [bad_id],
+                        out_dir / f"hf_{bad_id.replace(':', '_').replace('/', '_')}.docx",
+                        targets=hf_targets,
+                    )
+
+            # 5) 空选择或无授权选择拒写（空列表、已合规节点、仅识别对象、未映射节点）
+            for bad_sel in ([], ["p:4"], ["p:5"], ["p:99"]):
+                with self.assertRaises(ValueError):
+                    report.apply_v2(
+                        raw,
+                        rules_before,
+                        checked["revision"],
+                        bad_sel,
+                        out_dir / "unauth.docx",
+                        targets=targets,
+                    )
+
+            self.assertEqual(copy_writes, [])
+            self.assertEqual(spy_copy.call_count, 0)
+            self.assertEqual(list(out_dir.iterdir()), [])
+
+    def test_apply_single_evidenced_body_and_cli_check_v2_parity(self):
+        raw = _make_docx(
+            """
+            <w:p>
+              <w:pPr><w:spacing w:before="120"/></w:pPr>
+              <w:r><w:rPr><w:sz w:val="21"/><w:b/></w:rPr><w:t>待修正文段</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:pPr><w:spacing w:before="120"/></w:pPr>
+              <w:r><w:rPr><w:sz w:val="21"/><w:b/></w:rPr><w:t>未选正文段</w:t></w:r>
+            </w:p>
+            <w:p>
+              <w:r><w:t>封面标题</w:t></w:r>
+            </w:p>
+            """
+        )
+        rules_doc = _make_rules({"size_pt": 12, "bold": False, "space_before": 0})
+        rules_doc["objects"]["body"]["format"]["font_zh"] = "宋体"    # 缺证
+        rules_doc["objects"]["body"]["format"]["size_ppt"] = 12      # 未知扩展
+        targets = {"p:1": "body", "p:2": "body", "p:3": "cover_title"}
+
+        docx_path = self.tmp / "parity.docx"
+        docx_path.write_bytes(raw)
+        rules_path = self.tmp / "rules.json"
+        rules_path.write_text(json.dumps(rules_doc, ensure_ascii=False), encoding="utf-8")
+        targets_path = self.tmp / "targets.json"
+        targets_path.write_text(json.dumps(targets, ensure_ascii=False), encoding="utf-8")
+
+        # CLI check 与直接调用 check_v2 给出完全一致的检查范围、问题集合与规则诊断
+        direct = report.check_v2(raw, rules_doc, targets=targets)
+        cli_buf = io.StringIO()
+        with redirect_stdout(cli_buf):
+            report.main(
+                [
+                    "check",
+                    str(docx_path),
+                    "--rules",
+                    str(rules_path),
+                    "--targets",
+                    str(targets_path),
+                ]
+            )
+        cli_res = json.loads(cli_buf.getvalue())
+        self.assertEqual(cli_res["scope"], direct["scope"])
+        self.assertEqual(cli_res["issues"], direct["issues"])
+        self.assertEqual(cli_res["rule_diagnostics"], direct["rule_diagnostics"])
+        self.assertEqual(cli_res["unchecked_rules"], direct["unchecked_rules"])
+        self.assertEqual(cli_res["summary"], direct["summary"])
+        self.assertEqual(cli_res["revision"], direct["revision"])
+
+        # 无 --targets 时 CLI 与直接调用 check_v2 也完全一致
+        direct_no_t = report.check_v2(raw, rules_doc)
+        cli_buf_no_t = io.StringIO()
+        with redirect_stdout(cli_buf_no_t):
+            report.main(["check", str(docx_path), "--rules", str(rules_path)])
+        cli_no_t = json.loads(cli_buf_no_t.getvalue())
+        self.assertEqual(cli_no_t["scope"], direct_no_t["scope"])
+        self.assertEqual(cli_no_t["issues"], direct_no_t["issues"])
+        self.assertEqual(cli_no_t["rule_diagnostics"], direct_no_t["rule_diagnostics"])
+        self.assertEqual(cli_no_t["unchecked_rules"], direct_no_t["unchecked_rules"])
+
+        # 按用户选择仅修改 p:1，断言生成 1 份副本、完成唯一一次写后复查，原件/未选段/共享样式不变
+        copy_dir = self.tmp / "single_copy_out"
+        copy_dir.mkdir()
+        out = copy_dir / "single_body_copy.docx"
+        real_check = report.check_v2
+        check_calls: list[bytes] = []
+
+        def spy_check(data, rdoc, targets=None):
+            check_calls.append(data)
+            return real_check(data, rdoc, targets=targets)
+
+        with mock.patch.object(report, "check_v2", side_effect=spy_check):
+            after = report.apply_v2(
+                raw, rules_doc, direct["revision"], ["p:1"], out, targets=targets
+            )
+
+        self.assertTrue(after["verified"])
+        self.assertEqual(after["changed"], ["p:1"])
+        self.assertEqual(list(copy_dir.iterdir()), [out])
+        self.assertEqual(len(check_calls), 2)
+        self.assertEqual(check_calls[0], raw)
+        self.assertEqual(check_calls[1], out.read_bytes())
+        # 原件字节完全不变
+        self.assertEqual(docx_path.read_bytes(), raw)
+
+        # 未选段 p:2、p:3 与共享样式/页眉页脚完全不变
+        with ZipFile(io.BytesIO(raw)) as src, ZipFile(out) as dst:
+            self.assertEqual(src.read("word/styles.xml"), dst.read("word/styles.xml"))
+            self.assertEqual(src.read("word/header1.xml"), dst.read("word/header1.xml"))
+            self.assertEqual(src.read("word/footer1.xml"), dst.read("word/footer1.xml"))
+            old_ps = ET.fromstring(src.read(report.MAIN)).find(W + "body").findall(W + "p")
+            new_ps = ET.fromstring(dst.read(report.MAIN)).find(W + "body").findall(W + "p")
+            self.assertEqual(ET.tostring(old_ps[1]), ET.tostring(new_ps[1]))
+            self.assertEqual(ET.tostring(old_ps[2]), ET.tostring(new_ps[2]))
+
+        # 复查报告只覆盖已验证范围：p:1 全部匹配，p:2 保持 different，p:3 保持 recognize_only，诊断原样透传
+        self.assertEqual(after["scope"], direct["scope"])
+        self.assertEqual(after["rule_diagnostics"], direct["rule_diagnostics"])
+        self.assertEqual(after["unchecked_rules"], direct["unchecked_rules"])
+        after_by_pair = {(i["node_id"], i["key"]): i["status"] for i in after["issues"]}
+        for key in ("size_pt", "bold", "space_before"):
+            self.assertEqual(after_by_pair[("p:1", key)], "match")
+            self.assertEqual(after_by_pair[("p:2", key)], "different")
+        self.assertEqual(after_by_pair[("p:3", None)], "recognize_only")
+
+    def test_number_title_gap_whitespace_strings_and_number_pattern_dict(self):
+        raw = _make_docx(
+            """
+            <w:p><w:r><w:t>1 绪论</w:t></w:r></w:p>
+            <w:p><w:r><w:t>2</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>设计</w:t></w:r></w:p>
+            """
+        )
+        # 单个空格 " " 与字典 number_pattern 均能通过加载并正常核验
+        rules_space = _make_rules(
+            {},
+            extra_objects={
+                "heading_1": {
+                    "constraints": {
+                        "number_title_gap": " ",
+                        "number_pattern": {"regex": r"^\d+\s+\S+"},
+                    }
+                }
+            },
+        )
+        res_space = report.check_v2(raw, rules_space, targets={"p:1": "heading_1", "p:2": "heading_1"})
+        by_pair = {(i["node_id"], i["key"]): i["status"] for i in res_space["issues"]}
+        self.assertEqual(by_pair[("p:1", "number_title_gap")], "match")
+        self.assertEqual(by_pair[("p:2", "number_title_gap")], "different")
+        self.assertEqual(by_pair[("p:1", "number_pattern")], "match")
+
+        # 制表符 "\t" 也能通过加载并正常核验
+        rules_tab = _make_rules(
+            {},
+            extra_objects={"heading_1": {"constraints": {"number_title_gap": "\t"}}},
+        )
+        res_tab = report.check_v2(raw, rules_tab, targets={"p:1": "heading_1", "p:2": "heading_1"})
+        tab_by_pair = {(i["node_id"], i["key"]): i["status"] for i in res_tab["issues"]}
+        self.assertEqual(tab_by_pair[("p:1", "number_title_gap")], "different")
+        self.assertEqual(tab_by_pair[("p:2", "number_title_gap")], "match")
+
+        # 字典 count=False 必须在 _parse_gap_expected 被拒绝
+        with self.assertRaises(ValueError):
+            report._parse_gap_expected({"type": "space", "count": False})
 
 
 if __name__ == "__main__":
