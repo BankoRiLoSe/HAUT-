@@ -106,3 +106,14 @@
 - **用户提出**　区分以自然语言写出的规范与由格式示例体现的要求。两者都需识别适用对象，再按预定义的格式和约束整理。
 - **分工建议，待确认**　针对 DOCX，Python 先按位置编号提取段落文字、上下文、样式和局部格式，可按需查编号、表格、节等部件。LLM 结合上下文识别对象、区分教师明文与示范，判断哪些属性适用。明文直接规范化，示范按位置取实测值，并保留来源、适用范围和证据性质。出现冲突时逐属性展示，确认后再采用。只有示范且用途不明的先列为候选，不从单一样例推导普遍约束。
 - **只读核对**　数据结构 ¶88 的旁注明确加粗，标题首段文字的 w:b 明确为 0。Java ¶97 的说明文字本身是 12 磅、固定 18 磅，描述的一级标题却是小三、1.5 倍。¶42 和 ¶43 分别为首行 2 字符与左缩进 2 字符。版面结果仍需渲染验证。未变更原型或模板。
+
+
+## 2026-12-22 · 15 v0.2 实现完成（DOCX 多部件解析、规则引擎与 P0/P1 检查修改）
+
+- **业务路径迁移与工作台对齐**　按用户确认将 `D:\vscode_dev\HAUT软件专业课设报告小助手` 作为唯一业务代码目录，并在工作台 `openspec/changes/v02-docx-parser-and-rules/` 下完成探索、提案、两轮设计审查与开发实施（功能分支 `feature/20261221-report-format`，执行模式先 `strict` 完成 Task 1 与 Task 2，后经用户确认切换 `turbo` 完成 Task 3 至 Task 7）。
+- **已实现能力**　全部基于 Python 3.10+ 标准库，无第三方依赖：
+  - `scripts/docx_reader.py`：只读解析主文档（含表格、文本框、图片、域代码、分节与分页标记）、样式、自动编号、批注与页眉页脚（暂不含脚注尾注）；通过 `expat` 预检拦截 UTF-16/UTF-32 等编码的 DTD 声明；`rStyle` 不再用 `docDefaults` 覆盖段落样式；支持 `p:<n>`/`t:<ti>/r:<ri>/c:<ci>/p:<pi>`/`tbx:<bi>/p:<pi>`/`hdr:<si>/p:<pi>`/`ftr:<si>/p:<pi>` 五类稳定编号、`effective`/`direct_keys`/`mixed` 分离、表头 `gridSpan` 展开与精简跨容器线索；规范模式不截断、报告模式 400 字截断、超过 20000 字符按章节与表格边界切块且不拆表并保留 3 段重叠；旧版 `.doc` 仅在 Windows 检测到 Microsoft Word 时禁用宏（`$word.AutomationSecurity = 3`）静默转临时 `.docx` 并在系统临时目录内清理。
+  - `scripts/rules.py`：内置与 `references/format-guide.md` 全部 55 个对象标题一致的 `OBJECT_CATALOG`，互斥分为 15 个可修改核心对象、2 个只读保护对象（`header`/`footer`）和 38 个仅识别标注对象；顶层固定为 `objects`/`evidences`/`conflicts`（无 `pending` 字段）；严格区分未规定、明确关闭与歧义待确认；实现教师自然语言明文（`explicit`）优先于自身底层格式（`implicit`）并保留被覆盖记录；兼容 `v0.1` 的 `demo.json`。
+  - `scripts/report.py`：完整保留 `v0.1` 的 `get_rules`/`inspect`/`apply` 与未修改的 `dev/tests/test_report.py` 5 项测试；新增 `values_match`、`check_v2`、`apply_v2` 与命令行 `v0.1`/`v0.2` 自动路由（`--targets` 为 `{node_id: object_id}`）；支持 12 项 P0 核心属性容差检查与局部修改、P1 分页开关/连续空行/编号间隔/目录对应/图题表题顺序检查；11 类结构空段标记 `protected_blank` 拒删；真实渲染约束统一标记 `needs_render_review`；删除普通空段后按存活序列逐项复查；字节级校验所有 `word/header*.xml`、`word/footer*.xml` 与 `word/styles.xml` 未变更。
+  - `dev/tools.py` 与 `SKILL.md`：更新打包清单 `FILES` 为 7 个运行文件（纳入完整 `references/format-guide.md` 与新增脚本），新增 `dev/tests/test_tools.py`；更新 `SKILL.md` 说明按需读取 `format-guide.md`、`.doc`/PDF 边界与 `needs_render_review` 反馈。
+- **验证与待办**　待本轮 `turbo` 收口执行统一集中审查（`Batch Review`）与全量验证（`.\dev\run.cmd test`、`.\dev\run.cmd pack`）；交付后仍需在 WorkBuddy 5.13.2 中实机验证多轮交互、取消、PDF 视觉解析及 Word 打开副本核对。
