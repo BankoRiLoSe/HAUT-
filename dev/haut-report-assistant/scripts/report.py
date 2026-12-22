@@ -21,6 +21,18 @@ import rules as rules_mod
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 MAIN = "word/document.xml"
+LOCATOR_VERSION = "docx-locator-v2"
+
+_PROTECTED_NODE_PREFIXES = (
+    "hdr:",
+    "ftr:",
+    "fn:",
+    "en:",
+    "cmt:",
+    "footnote:",
+    "endnote:",
+    "comment:",
+)
 
 TOL_CM = 0.02
 TOL_CHARS = 0.05
@@ -403,7 +415,7 @@ def _validate_targets(targets: Any) -> dict[str, str] | None:
 
 
 def _is_protected_node_id(node_id: str) -> bool:
-    return node_id.startswith("hdr:") or node_id.startswith("ftr:")
+    return node_id.startswith(_PROTECTED_NODE_PREFIXES)
 
 
 def _normalize_color_str(val: str) -> str:
@@ -737,7 +749,14 @@ def _compute_v2_revision(
     canon_rules = json.dumps(validated_rules, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     canon_targets = json.dumps(clean_targets, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(
-        raw + b"\x00" + canon_rules.encode("utf-8") + b"\x00" + canon_targets.encode("utf-8")
+        b"\x00".join(
+            (
+                LOCATOR_VERSION.encode("utf-8"),
+                raw,
+                canon_rules.encode("utf-8"),
+                canon_targets.encode("utf-8"),
+            )
+        )
     ).hexdigest()
 
 
@@ -929,32 +948,31 @@ def _paragraph_has_figure_media(p_el: Any) -> bool:
 
 
 def _collect_body_sequence(doc_el: Any) -> list[dict[str, Any]]:
-    body = child(doc_el, "body")
-    if body is None:
-        return []
     seq: list[dict[str, Any]] = []
-    p_idx = 0
-    t_idx = 0
-    for elem in docx_reader._iter_effective_children(body):
-        if elem.namespaceURI != W:
+    for node in docx_reader.iter_document_nodes(doc_el):
+        if node["location"].get("container") != "body":
             continue
-        if elem.localName == "p":
-            p_idx += 1
+        kind = node["type"]
+        elem = node["element"]
+        if kind == "paragraph":
             seq.append({
                 "kind": "p",
-                "id": f"p:{p_idx}",
+                "id": node["id"],
                 "el": elem,
                 "is_blank": _is_blank_paragraph_el(elem),
                 "has_media": _paragraph_has_figure_media(elem),
+                "writable": node["writable"],
+                "protection": node["protection"],
             })
-        elif elem.localName == "tbl":
-            t_idx += 1
+        elif kind == "table":
             seq.append({
                 "kind": "tbl",
-                "id": f"t:{t_idx}",
+                "id": node["id"],
                 "el": elem,
                 "is_blank": False,
                 "has_media": False,
+                "writable": False,
+                "protection": node["protection"],
             })
     return seq
 
@@ -1015,6 +1033,8 @@ def _check_blank_paragraphs(
                 "preview": "",
                 "evidence": None,
             })
+        elif not item.get("writable", True):
+            _flush_plain_run()
         else:
             plain_run.append(item)
     _flush_plain_run()
@@ -1032,8 +1052,16 @@ def check_v2(
     validated_rules = rules_mod._validate_v2_doc(rules_doc)
     clean_targets = _validate_targets(targets)
     parsed = _read_docx_bytes(raw, mode="spec")
+    meta = parsed.get("meta") or {}
+    meta_status = meta.get("status", "success")
+    meta_warnings = list(meta.get("warnings") or [])
     blocks = parsed["blocks"]
-    block_by_id = {b["id"]: b for b in blocks}
+    block_by_id: dict[str, dict[str, Any]] = {}
+    for b in blocks:
+        bid = b["id"]
+        if bid in block_by_id:
+            raise ValueError(f"文档存在重复节点定位编号：{bid}")
+        block_by_id[bid] = b
 
     with ZipFile(io.BytesIO(raw)) as zf:
         doc_el = docx_reader.parse_xml(zf.read(MAIN), MAIN)
@@ -1092,11 +1120,26 @@ def check_v2(
 
     for node_id, object_id in effective_targets.items():
         block = block_by_id.get(node_id)
+        if _is_protected_node_id(node_id):
+            preview = (block.get("text") or "").strip()[:48] if block is not None else ""
+            _append_issue({
+                "node_id": node_id,
+                "object_id": object_id,
+                "section": "format",
+                "key": None,
+                "actual": None,
+                "expected": None,
+                "status": "readonly_protected",
+                "preview": preview,
+                "evidence": None,
+            })
+            skipped.append({"node_id": node_id, "object_id": object_id, "reason": "readonly_protected"})
+            continue
         if block is None:
             skipped.append({"node_id": node_id, "object_id": object_id, "reason": "node_not_found"})
             continue
         preview = (block.get("text") or "").strip()[:48]
-        if _is_protected_node_id(node_id) or object_id in rules_mod.PROTECTED_READONLY_OBJECTS:
+        if object_id in rules_mod.PROTECTED_READONLY_OBJECTS:
             _append_issue({
                 "node_id": node_id,
                 "object_id": object_id,
@@ -1123,6 +1166,22 @@ def check_v2(
                 "evidence": None,
             })
             skipped.append({"node_id": node_id, "object_id": object_id, "reason": "recognize_only"})
+            continue
+        if not block.get("writable", True):
+            prot_reason = block.get("protection") or "unwritable"
+            _append_issue({
+                "node_id": node_id,
+                "object_id": object_id,
+                "section": "format",
+                "key": None,
+                "actual": None,
+                "expected": None,
+                "status": "readonly_protected",
+                "reason": prot_reason,
+                "preview": preview,
+                "evidence": None,
+            })
+            skipped.append({"node_id": node_id, "object_id": object_id, "reason": prot_reason})
             continue
 
         if object_id == "toc_body":
@@ -1523,6 +1582,8 @@ def check_v2(
     digest = _compute_v2_revision(raw, validated_rules, clean_targets)
     return {
         "revision": digest,
+        "status": meta_status,
+        "warnings": meta_warnings,
         "issues": issues,
         "summary": summary,
         "skipped": skipped,
@@ -1580,7 +1641,12 @@ def _iter_paragraph_text_runs(p: Any) -> list[Any]:
                     if child(c, "t") is not None:
                         runs.append(c)
                     continue
-                if c.localName in ("hyperlink", "fldSimple", "smartTag", "sdt", "sdtContent"):
+                if c.localName == "sdt":
+                    content = child(c, "sdtContent")
+                    if content is not None:
+                        _walk(content)
+                    continue
+                if c.localName in ("hyperlink", "fldSimple", "smartTag", "customXml", "sdtContent"):
                     _walk(c)
 
     _walk(p)
@@ -1696,10 +1762,13 @@ def _apply_p0_attr(p: Any, key: str, expected: Any) -> None:
         if key == "font_zh":
             rfonts = _ensure_ordered_child(rpr, "rFonts", RPR_ORDER)
             rfonts.setAttributeNS(W, "w:eastAsia", expected)
+            _remove_w_attr(rfonts, "eastAsiaTheme")
         elif key == "font_en":
             rfonts = _ensure_ordered_child(rpr, "rFonts", RPR_ORDER)
             rfonts.setAttributeNS(W, "w:ascii", expected)
             rfonts.setAttributeNS(W, "w:hAnsi", expected)
+            _remove_w_attr(rfonts, "asciiTheme")
+            _remove_w_attr(rfonts, "hAnsiTheme")
         elif key == "size_pt":
             sz = _ensure_ordered_child(rpr, "sz", RPR_ORDER)
             sz.setAttributeNS(W, "w:val", str(int(expected * 2)))
@@ -1712,48 +1781,27 @@ def _apply_p0_attr(p: Any, key: str, expected: Any) -> None:
         elif key == "color":
             color_el = _ensure_ordered_child(rpr, "color", RPR_ORDER)
             color_el.setAttributeNS(W, "w:val", _normalize_color_str(expected))
+            _remove_w_attr(color_el, "themeColor")
+            _remove_w_attr(color_el, "themeTint")
+            _remove_w_attr(color_el, "themeShade")
+
+
+def _map_document_paragraph_nodes(doc_el: Any) -> dict[str, dict[str, Any]]:
+    """复用 docx_reader.iter_document_nodes 建立主文档段落 ID 到节点信息的唯一映射。"""
+    mapping: dict[str, dict[str, Any]] = {}
+    for node in docx_reader.iter_document_nodes(doc_el):
+        if node["type"] != "paragraph":
+            continue
+        nid = node["id"]
+        if nid in mapping:
+            raise ValueError(f"主文档存在重复段落定位编号：{nid}")
+        mapping[nid] = node
+    return mapping
 
 
 def _map_document_paragraphs(doc_el: Any) -> dict[str, Any]:
-    """按与 docx_reader.read_docx 完全一致的编号规则建立主文档节点 ID 到 DOM w:p 的映射。"""
-    body = child(doc_el, "body")
-    if body is None:
-        raise ValueError("主文档缺少 w:body 节点")
-    mapping: dict[str, Any] = {}
-    counters = {"p": 0, "tbl": 0, "tbx": 0}
-
-    def _map_textboxes(node: Any) -> None:
-        for tbx in docx_reader._find_txbx_contents(node):
-            counters["tbx"] += 1
-            bi = counters["tbx"]
-            for pi, tp in enumerate(children(tbx, "p"), 1):
-                mapping[f"tbx:{bi}/p:{pi}"] = tp
-
-    def _map_table(tbl: Any) -> None:
-        counters["tbl"] += 1
-        ti = counters["tbl"]
-        for ri, tr in enumerate(children(tbl, "tr"), 1):
-            grid_col = 1
-            for tc in children(tr, "tc"):
-                span = docx_reader._cell_grid_span(tc)
-                ci = grid_col
-                for pi, cp in enumerate(children(tc, "p"), 1):
-                    mapping[f"t:{ti}/r:{ri}/c:{ci}/p:{pi}"] = cp
-                    _map_textboxes(cp)
-                for nested_tbl in children(tc, "tbl"):
-                    _map_table(nested_tbl)
-                grid_col += span
-
-    for elem in docx_reader._iter_effective_children(body):
-        if elem.namespaceURI != W:
-            continue
-        if elem.localName == "p":
-            counters["p"] += 1
-            mapping[f"p:{counters['p']}"] = elem
-            _map_textboxes(elem)
-        elif elem.localName == "tbl":
-            _map_table(elem)
-    return mapping
+    """按与 docx_reader.iter_document_nodes 完全一致的编号规则建立主文档节点 ID 到 DOM w:p 的映射。"""
+    return {nid: info["element"] for nid, info in _map_document_paragraph_nodes(doc_el).items()}
 
 
 def _apply_p1_pagination_attr(p: Any, key: str, expected: bool) -> None:
@@ -1811,7 +1859,9 @@ def apply_v2(
     clean_targets = _validate_targets(targets)
     before = check_v2(raw, rules_doc, targets=clean_targets)
     if revision != before["revision"]:
-        raise ValueError("文档、规则或 targets 映射已变化，请重新检查并确认")
+        raise ValueError("文档、规则、targets 映射或定位版本已变化，请重新检查并确认")
+    if before.get("status") == "failed":
+        raise ValueError("文档解析失败，禁止写入副本")
 
     chosen_list = list(selected_ids) if selected_ids is not None else []
     if not chosen_list:
@@ -1821,7 +1871,7 @@ def apply_v2(
         if not isinstance(nid, str) or not nid.strip():
             raise ValueError(f"节点 ID 必须是非空字符串，收到: {nid!r}")
         if _is_protected_node_id(nid):
-            raise ValueError(f"页眉/页脚节点 {nid} 为只读受保护对象，禁止修改")
+            raise ValueError(f"受保护只读节点 {nid} 禁止修改")
         if clean_targets is not None and clean_targets.get(nid) in rules_mod.PROTECTED_READONLY_OBJECTS:
             raise ValueError(f"节点 {nid} 映射为只读受保护对象 {clean_targets[nid]}，禁止修改")
         chosen.add(nid)
@@ -1836,6 +1886,21 @@ def apply_v2(
             tags = (protected_blank_nodes[nid].get("actual") or {}).get("protected_tags") or []
             raise ValueError(f"空段 {nid} 包含受保护结构节点 {tags}，拒绝删除")
 
+    unwritable_reasons: dict[str, str] = {}
+    for issue in before["issues"]:
+        if issue["status"] == "readonly_protected":
+            nid = issue["node_id"]
+            if not _is_protected_node_id(nid) and (
+                clean_targets is None or clean_targets.get(nid) not in rules_mod.PROTECTED_READONLY_OBJECTS
+            ):
+                unwritable_reasons[nid] = issue.get("reason") or "unwritable"
+    for warn in before.get("warnings") or ():
+        if warn.get("code") == "revision":
+            continue
+        wid = (warn.get("location") or {}).get("id")
+        if isinstance(wid, str) and wid and wid not in unwritable_reasons:
+            unwritable_reasons[wid] = warn.get("code") or "unwritable"
+
     editable_keys = set(P0_KEYS) | set(P1_PAGINATION_KEYS)
     actionable_by_node: dict[str, list[dict[str, Any]]] = {}
     for issue in before["issues"]:
@@ -1844,13 +1909,26 @@ def apply_v2(
         if issue.get("action") == "delete_blank" or issue.get("key") in editable_keys:
             actionable_by_node.setdefault(issue["node_id"], []).append(issue)
 
+    safe_chosen: set[str] = set()
+    skipped_selected: list[dict[str, Any]] = []
     for nid in sorted(chosen):
+        if nid in unwritable_reasons:
+            entry: dict[str, Any] = {"node_id": nid, "reason": unwritable_reasons[nid]}
+            if clean_targets is not None and nid in clean_targets:
+                entry["object_id"] = clean_targets[nid]
+            skipped_selected.append(entry)
+            continue
         if not actionable_by_node.get(nid):
             raise ValueError(f"节点 {nid} 不存在可修改的 P0/P1 差异项")
+        safe_chosen.add(nid)
+
+    if not safe_chosen:
+        reasons = ", ".join(f"{s['node_id']}({s['reason']})" for s in skipped_selected)
+        raise ValueError(f"选中的目标均不可安全修改，未生成副本：{reasons}")
 
     delete_ids: set[str] = set()
     edit_ids: set[str] = set()
-    for nid in sorted(chosen):
+    for nid in sorted(safe_chosen):
         if any(i.get("action") == "delete_blank" for i in actionable_by_node[nid]):
             delete_ids.add(nid)
         else:
@@ -1863,10 +1941,15 @@ def apply_v2(
     with ZipFile(io.BytesIO(raw)) as src_z:
         doc_el = docx_reader.parse_xml(src_z.read(MAIN), MAIN)
 
-    node_map = _map_document_paragraphs(doc_el)
-    missing = [nid for nid in sorted(chosen) if nid not in node_map]
+    node_info_map = _map_document_paragraph_nodes(doc_el)
+    missing = [nid for nid in sorted(safe_chosen) if nid not in node_info_map]
     if missing:
         raise ValueError(f"未在主文档中找到选中节点: {missing}")
+    for nid in sorted(safe_chosen):
+        if not node_info_map[nid]["writable"]:
+            prot = node_info_map[nid]["protection"] or "unwritable"
+            raise ValueError(f"节点 {nid} 受保护不可写入（{prot}），未输出")
+    node_map = {nid: info["element"] for nid, info in node_info_map.items()}
 
     # 删除前二次校验：确保待删节点为主文档普通空段且不含任何受保护标签
     for nid in sorted(delete_ids):
@@ -1934,6 +2017,9 @@ def apply_v2(
         _verify_readonly_parts_unchanged(src_z, dst_z)
         saved_doc_el = docx_reader.parse_xml(dst_z.read(MAIN), MAIN)
 
+    if saved_doc_el.toxml() != doc_el.toxml():
+        raise ValueError("写后主文档结构发生意外变化，未输出")
+
     # 基于存活序列的稳定写后 XML 复查（禁止对删除场景做等长下标 zip）
     saved_node_map = _map_document_paragraphs(saved_doc_el)
     after_body_seq = [
@@ -1972,6 +2058,25 @@ def apply_v2(
 
     # 唯一一次写后复查
     after = check_v2(out_bytes, rules_doc, targets=recheck_targets)
+    if after.get("status") == "failed":
+        raise ValueError("写后副本解析失败，未输出")
+    if before.get("status") == "success" and after.get("status") != "success":
+        raise ValueError("写后副本解析状态发生降级，未输出")
+    if not delete_ids:
+        if after.get("warnings") != before.get("warnings"):
+            raise ValueError("写后副本诊断信息发生意外变化，未输出")
+    else:
+        before_warn_sig = [
+            (w.get("code"), (w.get("location") or {}).get("part"), (w.get("location") or {}).get("element"))
+            for w in (before.get("warnings") or ())
+        ]
+        after_warn_sig = [
+            (w.get("code"), (w.get("location") or {}).get("part"), (w.get("location") or {}).get("element"))
+            for w in (after.get("warnings") or ())
+        ]
+        if after_warn_sig != before_warn_sig:
+            raise ValueError("写后副本诊断信息与删除前不一致，未输出")
+
     before_issue_map = {(i["node_id"], i["key"]): i for i in before["issues"]}
     after_issue_map = {(i["node_id"], i["key"]): i for i in after["issues"]}
 
@@ -2015,7 +2120,16 @@ def apply_v2(
         file.write(out_bytes)
     if out_path.read_bytes() != out_bytes:
         raise ValueError("输出文件与复查内容不符")
-    after.update(verified=True, changed=sorted(chosen), output=str(out_path.resolve()))
+    if skipped_selected:
+        existing_skipped = list(after.get("skipped") or [])
+        existing_ids = {s.get("node_id") for s in existing_skipped}
+        for entry in skipped_selected:
+            mapped_id = old_to_new_id.get(entry["node_id"], entry["node_id"])
+            if mapped_id not in existing_ids and entry["node_id"] not in existing_ids:
+                existing_skipped.append(entry)
+                existing_ids.add(entry["node_id"])
+        after["skipped"] = existing_skipped
+    after.update(verified=True, changed=sorted(safe_chosen), output=str(out_path.resolve()))
     if delete_ids:
         after["deleted"] = sorted(delete_ids)
     return after

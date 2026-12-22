@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import sys
@@ -119,6 +120,125 @@ class TestReportV2(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+
+    def test_sdt_selection(self):
+        para = """<w:p><w:r><w:rPr>
+          <w:rFonts w:asciiTheme="minorAscii" w:hAnsiTheme="minorHAnsi" w:eastAsiaTheme="minorEastAsia" w:cs="Arial"/>
+          <w:color w:val="FF0000" w:themeColor="accent1" w:themeTint="88"/>
+        </w:rPr><w:t>同文</w:t></w:r></w:p>"""
+        table = f"<w:tbl><w:tr><w:tc>{para}</w:tc></w:tr></w:tbl>"
+        raw = _make_docx(f"{para}<w:sdt><w:sdtContent>{table}</w:sdtContent></w:sdt>{table}")
+        rules = _make_rules({"font_zh": "宋体", "font_en": "Times New Roman", "color": "000000"})
+        cell = "t:1/r:1/c:1/p:1"
+        targets = {"p:1": "body", cell: "body", "t:2/r:1/c:1/p:1": "body"}
+        before = report.check_v2(raw, rules, targets)
+        out = self.tmp / "cell.docx"
+        result = report.apply_v2(raw, rules, before["revision"], [cell], out, targets)
+        self.assertEqual(result["changed"], [cell])
+        with ZipFile(io.BytesIO(raw)) as src, ZipFile(out) as dst:
+            old = list(ET.fromstring(src.read(report.MAIN)).iter(W + "p"))
+            new = list(ET.fromstring(dst.read(report.MAIN)).iter(W + "p"))
+            for i in (0, 2):
+                self.assertEqual(ET.tostring(new[i]), ET.tostring(old[i]))
+            self.assertEqual(dst.read("word/styles.xml"), STYLES_XML)
+            self.assertEqual(new[1].find(".//" + W + "rFonts").attrib, {
+                W + "eastAsia": "宋体", W + "ascii": "Times New Roman",
+                W + "hAnsi": "Times New Roman", W + "cs": "Arial"})
+            self.assertEqual(new[1].find(".//" + W + "color").attrib, {W + "val": "000000"})
+
+    def test_failed_no_write(self):
+        rules = _make_rules({"size_pt": 12})
+        para = "<w:p><w:r><w:t>同文</w:t></w:r></w:p>"
+        locked = f"""<w:sdt><w:sdtPr><w:lock w:val="contentLocked"/></w:sdtPr>
+          <w:sdtContent>{para}</w:sdtContent></w:sdt>{para}"""
+        for body, status in ((f"<w:unknown>{para}</w:unknown>", "failed"), (locked, "success"),
+                             ("<w:p><w:r><w:t>正文</w:t><w:object/></w:r></w:p>", "partial")):
+            with self.subTest(status=status):
+                raw = _make_docx(body)
+                targets = {"p:1": "body"}
+                before = report.check_v2(raw, rules, targets)
+                self.assertEqual(before["status"], status)
+                with self.assertRaises(ValueError):
+                    report.apply_v2(raw, rules, before["revision"], ["p:1"], self.tmp / "bad.docx", targets)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_old_token(self):
+        raw = _make_docx("<w:p><w:r><w:t>正文</w:t></w:r></w:p>")
+        rules = _make_rules({"size_pt": 12})
+        targets = {"p:1": "body"}
+        before = report.check_v2(raw, rules, targets)
+        legacy = hashlib.sha256(b"\0".join([raw] + [
+            json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+            for value in (before["rules"], targets)
+        ])).hexdigest()
+        out = self.tmp / "old.docx"
+        for token, mapping in ((legacy, targets), (before["revision"], {"p:1": "code"})):
+            with self.assertRaisesRegex(ValueError, "重新检查"):
+                report.apply_v2(raw, rules, token, ["p:1"], out, mapping)
+            self.assertFalse(out.exists())
+
+    def test_partial_selection(self):
+        raw = _make_docx("""<w:p><w:r><w:t>可改</w:t></w:r></w:p>
+          <w:p><w:r><w:t>嵌入</w:t><w:object/></w:r></w:p>
+          <w:p><w:r><w:t>缺图</w:t><w:drawing>
+            <a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="missing"/>
+          </w:drawing></w:r></w:p><w:p><w:r><w:t>未选</w:t></w:r></w:p>""")
+        rules = _make_rules({"size_pt": 12})
+        targets = {f"p:{i}": "body" for i in range(1, 5)}
+        before = report.check_v2(raw, rules, targets)
+        self.assertEqual(before["status"], "partial")
+        self.assertIn("lost_image", {w["code"] for w in before["warnings"]})
+        out = self.tmp / "partial.docx"
+        result = report.apply_v2(raw, rules, before["revision"], ["p:1", "p:2", "p:3"], out, targets)
+        self.assertEqual(result["changed"], ["p:1"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["warnings"], before["warnings"])
+        self.assertEqual({s["node_id"] for s in result["skipped"] if s["reason"]}, {"p:2", "p:3"})
+        with ZipFile(io.BytesIO(raw)) as src, ZipFile(out) as dst:
+            old = list(ET.fromstring(src.read(report.MAIN)).iter(W + "p"))
+            new = list(ET.fromstring(dst.read(report.MAIN)).iter(W + "p"))
+            self.assertEqual(new[0].find(".//" + W + "sz").get(W + "val"), "24")
+            self.assertEqual(list(map(ET.tostring, new[1:])), list(map(ET.tostring, old[1:])))
+
+    def test_survival(self):
+        original = _make_docx("""<w:sdt><w:sdtContent><w:p><w:r><w:t>开头</w:t></w:r></w:p></w:sdtContent></w:sdt>
+          <w:p/><w:p/><w:p><w:r><w:t>修改</w:t></w:r></w:p>
+          <w:p><w:r><w:t>keep</w:t></w:r></w:p><w:opaque/>""")
+        buf = io.BytesIO()
+        with ZipFile(io.BytesIO(original)) as src, ZipFile(buf, "w") as dst:
+            for name in src.namelist():
+                dst.writestr(name.replace("footer1.xml", "custom.xml"),
+                             src.read(name).replace(b"footer1.xml", b"custom.xml"))
+            dst.writestr("unknown.bin", b"opaque")
+        raw = buf.getvalue()
+        rules = _make_rules({"size_pt": 12})
+        targets = {"p:4": "body", "p:5": "body"}
+        before = report.check_v2(raw, rules, targets)
+        args = (raw, rules, before["revision"], ["p:2", "p:4"])
+        out = self.tmp / "survival.docx"
+        result = report.apply_v2(*args, out, targets)
+        self.assertEqual(result["deleted"], ["p:2"])
+        with ZipFile(out) as dst:
+            ps = list(ET.fromstring(dst.read(report.MAIN)).iter(W + "p"))
+            self.assertEqual(["".join(p.itertext()) for p in ps], ["开头", "", "修改", "keep"])
+            self.assertEqual(ps[2].find(".//" + W + "sz").get(W + "val"), "24")
+            self.assertEqual(dst.read("word/custom.xml"), FOOTER_XML)
+            self.assertEqual(dst.read("unknown.bin"), b"opaque")
+        for part, marker in (("word/custom.xml", b""), ("unknown.bin", b""),
+                             (report.MAIN, b"keep"), (report.MAIN, b"<w:opaque/>")):
+            with self.subTest(part=part, marker=marker):
+                def tamper(src, dst, xml):
+                    for name in src.namelist():
+                        data = xml if name == report.MAIN else src.read(name)
+                        if name == part:
+                            data = data.replace(marker, b"") if marker else data + b"!"
+                        dst.writestr(name, data)
+
+                bad = self.tmp / "tampered.docx"
+                with mock.patch.object(report, "_copy_docx_parts", side_effect=tamper):
+                    with self.assertRaises(ValueError):
+                        report.apply_v2(*args, bad, targets)
+                self.assertFalse(bad.exists())
 
     def test_values_match_tolerances_and_unit_mismatch(self):
         self.assertTrue(report.values_match("margin_cm", 3.175, 3.18))
