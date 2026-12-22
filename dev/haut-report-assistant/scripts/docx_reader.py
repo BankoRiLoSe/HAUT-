@@ -1,7 +1,6 @@
-"""只读 DOCX 多部件解析器。仅依赖 Python 3.10+ 标准库。"""
+"""只读 DOCX 底层多部件解析核心库（供 read.py、read_detail.py 与 report.py 复用）。仅依赖 Python 3.10+ 标准库。"""
 from __future__ import annotations
 
-import argparse
 import hashlib
 import io
 import json
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote
@@ -1562,7 +1562,8 @@ def _story_objects(story):
     yield from sorted(items, key=lambda item: (rank[item["location"]["part"]], item["location"]["order"]))
 
 
-def _objects(doc):
+def iter_parsed_objects(doc: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """按文档阅读顺序产出主文档、分节、页眉页脚、附注与批注的统一原生对象。"""
     meta = doc["meta"]
     yield from _story_objects({**doc, "images": meta["images"], "textboxes": meta["textboxes"]})
     for sec in doc["sections"]:
@@ -1577,75 +1578,44 @@ def _objects(doc):
         yield from nested
 
 
-def _view_meta(doc):
+_objects = iter_parsed_objects
+
+
+def build_view_meta(doc: dict[str, Any]) -> dict[str, Any]:
     meta = doc["meta"]
     return {"status": meta["status"], "warnings": meta["warnings"], "sha256": meta["sha256"]}
 
 
-def _failure(exc, view, code="invalid_document"):
+def build_failure(exc: BaseException, *, code: str = "invalid_document", extra: dict[str, Any] | None = None) -> dict[str, Any]:
     warning = {"code": code, "location": {"part": MAIN}, "reason": str(exc) or type(exc).__name__}
-    meta = {"status": "failed", "warnings": [warning], "sha256": None}
-    if not view:
-        return {"meta": meta, "blocks": [], "tables": [], "sections": [], "comments": []}
-    result = {**meta, "objects": []}
-    if view == "compact":
-        result.update(summary={"counts": {}, "unique_formats": 0}, formats={})
+    result: dict[str, Any] = {"status": "failed", "warnings": [warning], "sha256": None, "objects": []}
+    if extra:
+        result.update(extra)
     return result
 
 
-def read(path: str | Path, mode: str = "report") -> dict[str, Any]:
-    """按原生对象预览文档，格式统计使用完整段落。"""
-    if mode not in ("spec", "report"):
-        raise ValueError(f"不支持的解析模式：{mode!r}")
+@contextmanager
+def open_docx_path(path: str | Path) -> Iterator[Path]:
+    """解析输入路径；若为旧版 .doc 则临时转为 .docx 并在退出上下文时自动清理。"""
+    input_path = Path(path)
+    temp_docx: Path | None = None
     try:
-        doc = read_docx(path, mode="spec")
-    except READ_ERRORS as exc:
-        return _failure(exc, "compact")
-    formats, format_ids, counts, objects = {}, {}, {}, []
-    for obj in _objects(doc):
-        kind = obj["type"]
-        counts[kind] = counts.get(kind, 0) + 1
-        if kind != "paragraph":
-            objects.append({k: v for k, v in obj.items() if k != "headers"})
-            continue
-        effective = obj["effective"]
-        key = json.dumps(effective, sort_keys=True, ensure_ascii=False)
-        if key not in format_ids:
-            fid = format_ids[key] = f"f{len(formats) + 1}"
-            formats[fid] = {k: v for k, v in effective.items() if v is not None}
-            formats[fid]["count"] = 0
-        fid = format_ids[key]
-        formats[fid]["count"] += 1
-        text = obj["text"]
-        preview = text[:PREVIEW_LIMIT] if mode == "report" else text
-        location = dict(obj["location"])
-        if mode == "report" and "header" in location:
-            location["header"] = location["header"][:PREVIEW_LIMIT]
-        item = {"id": obj["id"], "type": kind, "location": location, "format_id": fid,
-                "text": preview, "truncated": preview != text, "total_chars": len(text),
-                "style": {k: v for k, v in obj["style"].items() if v and k != "chain" or k == "outline_level" and v == 0},
-                "flags": [k for k, v in obj["flags"].items() if v is True], "writable": obj["writable"]}
-        if obj["protection"]:
-            item["protection"] = obj["protection"]
-        objects.append(item)
-    return {**_view_meta(doc), "summary": {"counts": counts, "unique_formats": len(formats)},
-            "formats": formats, "objects": objects}
+        if input_path.suffix.lower() == ".doc":
+            temp_docx = convert_doc_to_temp_docx(input_path)
+            yield temp_docx
+        else:
+            yield input_path
+    finally:
+        if temp_docx is not None:
+            cleanup_temp_docx(temp_docx)
 
 
-def read_detail(path: str | Path, ids: list[str]) -> dict[str, Any]:
-    """按请求顺序读取原文、格式来源和修订记录。"""
-    if not ids or isinstance(ids, str) or any(not isinstance(i, str) or not i.strip() for i in ids):
-        raise ValueError("请提供非空对象编号列表")
-    requested = dict.fromkeys(ids)
-    try:
-        doc = read_docx(path, mode="spec")
-    except READ_ERRORS as exc:
-        return _failure(exc, "detail")
-    found = {o["id"]: o for o in _objects(doc) if o["id"] in requested}
-    missing = [i for i in requested if i not in found]
-    if missing:
-        raise ValueError("对象编号不存在：" + ", ".join(missing))
-    return {**_view_meta(doc), "objects": [found[i] for i in requested]}
+def emit_json(output: dict[str, Any]) -> int:
+    """以 UTF-8 紧凑 JSON 输出读取结果，并返回与完整性状态对应的退出码。"""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
+    return EXIT_CODES[output["status"]]
 
 
 def _estimate_chars(obj: Any) -> int:
@@ -1920,80 +1890,3 @@ def convert_doc_to_temp_docx(
                 pass
         if not conversion_ok:
             shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-    parser = argparse.ArgumentParser(description="只读 DOCX/DOC 解析器")
-    parser.add_argument("path", help="输入 .docx 或 .doc 文件路径")
-    parser.add_argument("--view", choices=("compact", "detail"), help="对象预览或按编号精确读取")
-    parser.add_argument("--ids", help="精确读取的对象编号，用逗号分隔")
-    parser.add_argument(
-        "--mode",
-        choices=("spec", "report"),
-        default="report",
-        help="解析模式：spec（保留全文）或 report（超过 400 字截断）",
-    )
-    parser.add_argument(
-        "--chunk",
-        action="store_true",
-        help="当估算字符数超过阈值时按章节或表格边界切块输出",
-    )
-    parser.add_argument(
-        "--max-chars",
-        type=int,
-        default=CHUNK_MAX_CHARS,
-        help=f"切块最大估算字符数（默认 {CHUNK_MAX_CHARS}）",
-    )
-    parser.add_argument(
-        "--overlap",
-        type=int,
-        default=CHUNK_OVERLAP,
-        help=f"相邻分块重叠参考段数（默认 {CHUNK_OVERLAP}）",
-    )
-    args = parser.parse_args(argv)
-    if (args.view == "detail") != (args.ids is not None):
-        parser.error("--view detail 与 --ids 必须一起使用")
-    if args.chunk and args.view:
-        parser.error("--chunk 只适用于旧版清单")
-    if args.chunk and (args.max_chars <= 0 or args.overlap < 0):
-        parser.error("--max-chars 必须为正整数，--overlap 不能为负数")
-    ids = [i.strip() for i in args.ids.split(",")] if args.ids is not None else []
-    if args.view == "detail" and not all(ids):
-        parser.error("--ids 中的对象编号不能为空")
-    input_path = Path(args.path)
-    temp_docx: Path | None = None
-    try:
-        target_path = input_path
-        if input_path.suffix.lower() == ".doc":
-            temp_docx = convert_doc_to_temp_docx(input_path)
-            target_path = temp_docx
-        if args.view == "compact":
-            output = read(target_path, args.mode)
-        elif args.view == "detail":
-            try:
-                output = read_detail(target_path, ids)
-            except ValueError as exc:
-                output = _failure(exc, args.view, "invalid_id")
-        else:
-            output = read_docx(target_path, mode=args.mode)
-            if temp_docx is not None:
-                output["meta"].update(filename=input_path.name, converted_from_doc=True)
-    except READ_ERRORS as exc:
-        output = _failure(exc, args.view)
-    finally:
-        if temp_docx is not None:
-            cleanup_temp_docx(temp_docx)
-    status = output["status"] if args.view else output["meta"]["status"]
-    if args.chunk:
-        output = chunk_document(output, max_chars=args.max_chars, overlap=args.overlap)
-    if args.view:
-        print(json.dumps(output, ensure_ascii=False, separators=(",", ":")))
-    else:
-        print(json.dumps(output, ensure_ascii=False, indent=2))
-    return EXIT_CODES[status]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -18,6 +18,8 @@ FILES = (
     "references/demo.json",
     "references/format-guide.md",
     "scripts/docx_reader.py",
+    "scripts/read.py",
+    "scripts/read_detail.py",
     "scripts/rules.py",
     "scripts/report.py",
 )
