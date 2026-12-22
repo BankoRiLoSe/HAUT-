@@ -128,3 +128,15 @@
   - 测试套件：新增 `dev/tests/test_docx_objects.py`（29 项用例覆盖 Traversal/Parts/Runs/Views/Status），扩展 `dev/tests/test_report_v2.py`（5 项跨容器定位、旧令牌、部分成功、存活顺序与篡改复查用例）与 `dev/tests/test_tools.py`（5 项不同工作目录解包读取、非法编号、旧入口与 7 文件清单核验用例）。
 - **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量运行 80 项单元测试全部通过（`Ran 80 tests in 3.139s - OK`）且 7 文件 zip 清单与 CRC 校验通过；`printf '\n' | python3 dev/tools.py demo` 正常展示并取消退出（退出 0）；独立审查子代理集中审查全部维度通过（0 Critical/Important/DESIGN_ISSUE）。
 - **未验证项**　尚未在 WorkBuddy 客户端中实机验证 `--view compact` / `--view detail` 协作流程、取消与多轮交互，尚未在 Microsoft Word / WPS 中打开修改后的真实复杂文档核对视觉排版与渲染效果，且未在 Windows 环境实测 `.doc` 自动调用 Word COM 转换路径。
+
+
+## 2026-12-22 · 17 拆分对外读取入口为 `read.py` 与 `read_detail.py`
+
+- **用户已确认**　不需要保留旧版 `docx_reader.py` 的对外命令行入口与 400 字旧预览视图，直接拆分为两个独立的对外读取脚本，同时保留公共底层解析库以降低耦合、避免重复实现。
+- **已实现改动**　
+  - `scripts/docx_reader.py`：收束为纯粹的底层共享 DOCX/DOC 解析核心库（提供 `iter_document_nodes`、`read_docx`、`iter_parsed_objects`、`build_view_meta`、`build_failure`、`open_docx_path`、`emit_json` 等），移除对外 `read` / `read_detail` 视图投影与旧版命令行 `main()` 入口。
+  - `scripts/read.py`：独立简单读取工具，提供 `read(path, mode="report")` 与命令行入口 `python "scripts/read.py" "报告.docx" [--mode report|spec]`（报告模式 100 字预览、有效格式去重计数；规范模式保留全文）。
+  - `scripts/read_detail.py`：独立精确读取工具，提供 `read_detail(path, ids)` 与命令行入口 `python "scripts/read_detail.py" "报告.docx" --ids "p:1,..."`（去重保序返回完整原文、逐片段格式来源与修订明细）。
+  - `dev/tools.py`、`SKILL.md` 与测试：打包清单由 7 个文件扩展为 9 个文件（纳入 `scripts/read.py`、`scripts/read_detail.py`）；更新 `SKILL.md` 及 `test_docx_objects.py`、`test_docx_reader.py`、`test_tools.py` 全部切至两个独立工具入口。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量 80 项单元测试全部通过（`Ran 80 tests in 3.424s - OK`），9 文件压缩包清单与 CRC 复查通过；`printf '\n' | python3 dev/tools.py demo` 退出 0。
+- **未验证项**　仍待在 WorkBuddy 客户端实机验证 `scripts/read.py` / `scripts/read_detail.py` 交互协作流程、在 Word / WPS 中核对副本视觉排版，以及在 Windows 环境实测 `.doc` 自动转换路径。
