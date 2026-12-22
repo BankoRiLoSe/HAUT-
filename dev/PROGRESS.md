@@ -146,3 +146,15 @@
 
 - **问题发现与改动**　在只读实测大型真实样本时发现 `docx_reader.iter_parsed_objects` 中分节字典的 `type`（如 `nextPage`）覆盖了对象类型 `type: "section"`，并观察到 `read.py` 输出中有大量主文档默认位置和常态布尔/空数组重复字段。现已修复分节对象固定输出 `type: "section"` 并将分节符类型保留在 `section_type` 中；同时优化 `read.py` 仅在非默认时输出 `location`、`truncated`/`total_chars`、`writable: false`、`flags` 及不重复 `style_name`，并在 `SKILL.md` 说明缺省约定，在 `test_docx_objects.py` 补充 `test_section_type_not_overwritten` 回归测试。
 - **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests`、`python3 dev/tools.py pack`（含当前工作区全部 88 项单元测试及 9 文件压缩包清单/CRC 核验）与 `printf '\n' | python3 dev/tools.py demo` 均退出 0；真实大文档（940 段 / 47 表 / 44 图）只读核验 `summary.counts` 准确显示 `section: 1`，`read.py` 输出体积由 `427,509 B` 压降至 `247,277 B`（估算 token 由约 12.7 万降至约 7.5 万）。
+
+
+## 2026-12-22 · 19 格式配置模板化与配置驱动检查（format-template）
+
+- **目标与分支**　针对教师仅提供一份 Word 模板、原有长指南易导致漏项与误用他课样例的问题，在工作台 `openspec/changes/format-template/` 下按 `turbo` 模式于当前分支 `feature/20261222-docx-parser` 完成全部 5 项实施任务、两轮独立集中审查与统一验证，完整保留 `docx-parser-optimization` 基线能力。
+- **已实现能力**　仍仅依赖 Python 3.10+ 标准库：
+  - `references/format-template.json` 与 `references/AGENTS.md`：交付 55 类平级对象全 `null` 空白模板（不含课程预填值，包含 `body.format.size_pt`、`toc_body.constraints.toc_entry`、`document.constraints.extra_blank_lines`）与简短填写说明（含复制、证据、冲突、扩展、旧配置补证与直接使用指引）；更新 `SKILL.md` 引导优先阅读填写说明、复制空表并按需局部查阅 `format-guide.md`。
+  - `scripts/rules.py`：`_validate_v2_doc` 与 `load_rules` 接受空白模板、空分组、`null`、合法零值、布尔 `false` 与自由扩展对象/属性，同时严格校验已知字段类型与单位（带路径报错）、拒绝重复证据 ID 与悬空/自引用，保持 `OBJECT_CATALOG`/`FORMAT_KEYS`/`CONSTRAINT_KEYS` 与 `resolve_rules` 保护不变；新增 `prepare_rules(doc)`，分离原始表与生效规则集，仅对已知目标且有完整来源/定位的证据批量调用一次 `resolve_rules`，按路径合并冲突并阻断手填绕过，严格区分布尔与数字并输出缺证、缺定位、值不符、冲突与未知扩展诊断。
+  - `scripts/report.py`：`check_v2` 统一消费 `rules.prepare_rules`，取消题注位置、目录对应、连续空段与关闭渲染约束的默认检查，显式透传 `rule_diagnostics`/`unchecked_rules`/`skipped`，无生效规则时不报整篇通过；`apply_v2` 写入令牌绑定原始校验规则与生效规则集，11 类受保护空段及页眉页脚/`styles.xml` 写入保护独立于规则开关始终生效。
+  - `dev/tools.py` 与测试：发布白名单由 9 项扩充为 11 项（新增 `references/AGENTS.md` 与 `references/format-template.json`），增加缺失资源预检；新增 `dev/tests/test_format_template.py`，扩充 `test_rules.py`、`test_report_v2.py` 与 `test_tools.py` 端到端解包填表测试。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests dev/tools.py`、`python3 dev/tools.py test`（104 passed, 0 failed）、`python3 dev/tools.py pack`（11 项清单与 CRC 校验通过）与 `printf '\n' | python3 dev/tools.py demo` 均退出 0；两轮独立只读集中审查全部维度通过（0 Critical/Important/DESIGN_ISSUE/Minor）；本轮按 `turbo` 策略未执行 `git commit` 与 `git push`。
+- **未验证项**　尚未在 WorkBuddy 客户端实机验证“复制空表 → 填证 → 检查 → 局部修改”完整交互体验，也未在 Windows 环境下运行 `dev\run.cmd test` 与 `dev\run.cmd pack`。
