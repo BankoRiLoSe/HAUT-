@@ -12,7 +12,17 @@ import report
 
 DOC = SKILL / "assets/demo.docx"
 RULES = SKILL / "references/demo.json"
-FILES = ("SKILL.md", "assets/demo.docx", "references/demo.json", "scripts/report.py")
+FILES = (
+    "SKILL.md",
+    "assets/demo.docx",
+    "references/demo.json",
+    "references/format-guide.md",
+    "scripts/docx_reader.py",
+    "scripts/read.py",
+    "scripts/read_detail.py",
+    "scripts/rules.py",
+    "scripts/report.py",
+)
 
 
 def demo():

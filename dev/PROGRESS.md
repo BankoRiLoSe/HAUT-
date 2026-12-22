@@ -106,3 +106,43 @@
 - **用户提出**　区分以自然语言写出的规范与由格式示例体现的要求。两者都需识别适用对象，再按预定义的格式和约束整理。
 - **分工建议，待确认**　针对 DOCX，Python 先按位置编号提取段落文字、上下文、样式和局部格式，可按需查编号、表格、节等部件。LLM 结合上下文识别对象、区分教师明文与示范，判断哪些属性适用。明文直接规范化，示范按位置取实测值，并保留来源、适用范围和证据性质。出现冲突时逐属性展示，确认后再采用。只有示范且用途不明的先列为候选，不从单一样例推导普遍约束。
 - **只读核对**　数据结构 ¶88 的旁注明确加粗，标题首段文字的 w:b 明确为 0。Java ¶97 的说明文字本身是 12 磅、固定 18 磅，描述的一级标题却是小三、1.5 倍。¶42 和 ¶43 分别为首行 2 字符与左缩进 2 字符。版面结果仍需渲染验证。未变更原型或模板。
+
+
+## 2026-12-22 · 15 v0.2 实现完成（DOCX 多部件解析、规则引擎与 P0/P1 检查修改）
+
+- **业务路径迁移与工作台对齐**　按用户确认将 `D:\vscode_dev\HAUT软件专业课设报告小助手` 作为唯一业务代码目录，并在工作台 `openspec/changes/v02-docx-parser-and-rules/` 下完成探索、提案、两轮设计审查与开发实施（功能分支 `feature/20261221-report-format`，执行模式先 `strict` 完成 Task 1 与 Task 2，后经用户确认切换 `turbo` 完成 Task 3 至 Task 7）。
+- **已实现能力**　全部基于 Python 3.10+ 标准库，无第三方依赖：
+  - `scripts/docx_reader.py`：只读解析主文档（含表格、文本框、图片、域代码、分节与分页标记）、样式、自动编号、批注与页眉页脚（暂不含脚注尾注）；通过 `expat` 预检拦截 UTF-16/UTF-32 等编码的 DTD 声明；`rStyle` 不再用 `docDefaults` 覆盖段落样式；支持 `p:<n>`/`t:<ti>/r:<ri>/c:<ci>/p:<pi>`/`tbx:<bi>/p:<pi>`/`hdr:<si>/p:<pi>`/`ftr:<si>/p:<pi>` 五类稳定编号、`effective`/`direct_keys`/`mixed` 分离、表头 `gridSpan` 展开与精简跨容器线索；规范模式不截断、报告模式 400 字截断、超过 20000 字符按章节与表格边界切块且不拆表并保留 3 段重叠；旧版 `.doc` 仅在 Windows 检测到 Microsoft Word 时禁用宏（`$word.AutomationSecurity = 3`）静默转临时 `.docx` 并在系统临时目录内清理。
+  - `scripts/rules.py`：内置与 `references/format-guide.md` 全部 55 个对象标题一致的 `OBJECT_CATALOG`，互斥分为 15 个可修改核心对象、2 个只读保护对象（`header`/`footer`）和 38 个仅识别标注对象；顶层固定为 `objects`/`evidences`/`conflicts`（无 `pending` 字段）；严格区分未规定、明确关闭与歧义待确认；实现教师自然语言明文（`explicit`）优先于自身底层格式（`implicit`）并保留被覆盖记录；兼容 `v0.1` 的 `demo.json`。
+  - `scripts/report.py`：完整保留 `v0.1` 的 `get_rules`/`inspect`/`apply` 与未修改的 `dev/tests/test_report.py` 5 项测试；新增 `values_match`、`check_v2`、`apply_v2` 与命令行 `v0.1`/`v0.2` 自动路由（`--targets` 为 `{node_id: object_id}`）；支持 12 项 P0 核心属性容差检查与局部修改、P1 分页开关/连续空行/编号间隔/目录对应/图题表题顺序检查；11 类结构空段标记 `protected_blank` 拒删；真实渲染约束统一标记 `needs_render_review`；删除普通空段后按存活序列逐项复查；字节级校验所有 `word/header*.xml`、`word/footer*.xml` 与 `word/styles.xml` 未变更。
+  - `dev/tools.py` 与 `SKILL.md`：更新打包清单 `FILES` 为 7 个运行文件（纳入完整 `references/format-guide.md` 与新增脚本），新增 `dev/tests/test_tools.py`；更新 `SKILL.md` 说明按需读取 `format-guide.md`、`.doc`/PDF 边界与 `needs_render_review` 反馈。
+- **验证与待办**　待本轮 `turbo` 收口执行统一集中审查（`Batch Review`）与全量验证（`.\dev\run.cmd test`、`.\dev\run.cmd pack`）；交付后仍需在 WorkBuddy 5.13.2 中实机验证多轮交互、取消、PDF 视觉解析及 Word 打开副本核对。
+
+
+## 2026-12-22 · 16 DOCX 解析器优化与安全定位写回（对象遍历、双视图与副本复查）
+
+- **目标与分支**　针对真实 Word 文档中正文与表格包裹在内容控件、自定义命名页脚漏读及读/写位置映射漂移等问题，在工作台 `openspec/changes/docx-parser-optimization/` 下按 `turbo` 模式于功能分支 `feature/20261222-docx-parser`（基于 `8dbf921`）完成全部 7 项任务与独立集中审查。
+- **已实现能力**　保持 Python 3.10+ 标准库与 7 文件打包清单不变：
+  - `scripts/docx_reader.py`：提供共享遍历 `iter_document_nodes(root)`，按存储顺序展开内容控件、`AlternateContent` 有效分支与插入修订，保留嵌套表格父表标识与行列跨度，宿主段落不重复拼接文本框文字；按节关系安全解析自定义命名页眉页脚（支持 default/first/even 继承、忽略孤立部件、拒绝外部及越界路径），新增脚注/尾注/批注独立作用域关联并排除分隔符；保留文字片段 `runs` 的 `raw`/`effective`/`direct_keys`/`sources` 与主题字体/颜色解析；提供 `read`（`--view compact`，有效格式去重计数、报告 100 字预览）与 `read_detail`（`--view detail --ids ...`，去重保序返回全文及来源），同时完整保留旧入口 `read_docx` 五键视图、400 字预览与分块能力；独立走查输出 `success`/`partial`/`failed` 三态与 0/2/1 退出码。
+  - `scripts/report.py` 与 `SKILL.md`：`_map_document_paragraphs` 与 `_collect_body_sequence` 复用 `docx_reader.iter_document_nodes`，消除跨容器定位漂移；`_compute_v2_revision` 绑定 `LOCATOR_VERSION` 拒绝旧令牌；写回同步清理冲突的主题字体与主题颜色属性，不改 `word/styles.xml`；透传 `status`/`warnings`，`failed` 或无安全目标拒写，`partial` 混选仅改安全项并报告跳过原因；临时内存副本逐字节校验全部非主文档部件（含自定义页脚与未知部件）、主文档未知元素与删除空段后的存活顺序，通过后独占写入新文件。
+  - 测试套件：新增 `dev/tests/test_docx_objects.py`（29 项用例覆盖 Traversal/Parts/Runs/Views/Status），扩展 `dev/tests/test_report_v2.py`（5 项跨容器定位、旧令牌、部分成功、存活顺序与篡改复查用例）与 `dev/tests/test_tools.py`（5 项不同工作目录解包读取、非法编号、旧入口与 7 文件清单核验用例）。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量运行 80 项单元测试全部通过（`Ran 80 tests in 3.139s - OK`）且 7 文件 zip 清单与 CRC 校验通过；`printf '\n' | python3 dev/tools.py demo` 正常展示并取消退出（退出 0）；独立审查子代理集中审查全部维度通过（0 Critical/Important/DESIGN_ISSUE）。
+- **未验证项**　尚未在 WorkBuddy 客户端中实机验证 `--view compact` / `--view detail` 协作流程、取消与多轮交互，尚未在 Microsoft Word / WPS 中打开修改后的真实复杂文档核对视觉排版与渲染效果，且未在 Windows 环境实测 `.doc` 自动调用 Word COM 转换路径。
+
+
+## 2026-12-22 · 17 拆分对外读取入口为 `read.py` 与 `read_detail.py`
+
+- **用户已确认**　不需要保留旧版 `docx_reader.py` 的对外命令行入口与 400 字旧预览视图，直接拆分为两个独立的对外读取脚本，同时保留公共底层解析库以降低耦合、避免重复实现。
+- **已实现改动**　
+  - `scripts/docx_reader.py`：收束为纯粹的底层共享 DOCX/DOC 解析核心库（提供 `iter_document_nodes`、`read_docx`、`iter_parsed_objects`、`build_view_meta`、`build_failure`、`open_docx_path`、`emit_json` 等），移除对外 `read` / `read_detail` 视图投影与旧版命令行 `main()` 入口。
+  - `scripts/read.py`：独立简单读取工具，提供 `read(path, mode="report")` 与命令行入口 `python "scripts/read.py" "报告.docx" [--mode report|spec]`（报告模式 100 字预览、有效格式去重计数；规范模式保留全文）。
+  - `scripts/read_detail.py`：独立精确读取工具，提供 `read_detail(path, ids)` 与命令行入口 `python "scripts/read_detail.py" "报告.docx" --ids "p:1,..."`（去重保序返回完整原文、逐片段格式来源与修订明细）。
+  - `dev/tools.py`、`SKILL.md` 与测试：打包清单由 7 个文件扩展为 9 个文件（纳入 `scripts/read.py`、`scripts/read_detail.py`）；更新 `SKILL.md` 及 `test_docx_objects.py`、`test_docx_reader.py`、`test_tools.py` 全部切至两个独立工具入口。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量 80 项单元测试全部通过（`Ran 80 tests in 3.424s - OK`），9 文件压缩包清单与 CRC 复查通过；`printf '\n' | python3 dev/tools.py demo` 退出 0。
+- **未验证项**　仍待在 WorkBuddy 客户端实机验证 `scripts/read.py` / `scripts/read_detail.py` 交互协作流程、在 Word / WPS 中核对副本视觉排版，以及在 Windows 环境实测 `.doc` 自动转换路径。
+
+
+## 2026-12-22 · 18 修复分节类型覆盖与 `read.py` 默认字段瘦身
+
+- **问题发现与改动**　在只读实测大型真实样本时发现 `docx_reader.iter_parsed_objects` 中分节字典的 `type`（如 `nextPage`）覆盖了对象类型 `type: "section"`，并观察到 `read.py` 输出中有大量主文档默认位置和常态布尔/空数组重复字段。现已修复分节对象固定输出 `type: "section"` 并将分节符类型保留在 `section_type` 中；同时优化 `read.py` 仅在非默认时输出 `location`、`truncated`/`total_chars`、`writable: false`、`flags` 及不重复 `style_name`，并在 `SKILL.md` 说明缺省约定，在 `test_docx_objects.py` 补充 `test_section_type_not_overwritten` 回归测试。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests`、`python3 dev/tools.py pack`（含当前工作区全部 88 项单元测试及 9 文件压缩包清单/CRC 核验）与 `printf '\n' | python3 dev/tools.py demo` 均退出 0；真实大文档（940 段 / 47 表 / 44 图）只读核验 `summary.counts` 准确显示 `section: 1`，`read.py` 输出体积由 `427,509 B` 压降至 `247,277 B`（估算 token 由约 12.7 万降至约 7.5 万）。
