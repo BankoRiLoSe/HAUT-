@@ -117,3 +117,14 @@
   - `scripts/report.py`：完整保留 `v0.1` 的 `get_rules`/`inspect`/`apply` 与未修改的 `dev/tests/test_report.py` 5 项测试；新增 `values_match`、`check_v2`、`apply_v2` 与命令行 `v0.1`/`v0.2` 自动路由（`--targets` 为 `{node_id: object_id}`）；支持 12 项 P0 核心属性容差检查与局部修改、P1 分页开关/连续空行/编号间隔/目录对应/图题表题顺序检查；11 类结构空段标记 `protected_blank` 拒删；真实渲染约束统一标记 `needs_render_review`；删除普通空段后按存活序列逐项复查；字节级校验所有 `word/header*.xml`、`word/footer*.xml` 与 `word/styles.xml` 未变更。
   - `dev/tools.py` 与 `SKILL.md`：更新打包清单 `FILES` 为 7 个运行文件（纳入完整 `references/format-guide.md` 与新增脚本），新增 `dev/tests/test_tools.py`；更新 `SKILL.md` 说明按需读取 `format-guide.md`、`.doc`/PDF 边界与 `needs_render_review` 反馈。
 - **验证与待办**　待本轮 `turbo` 收口执行统一集中审查（`Batch Review`）与全量验证（`.\dev\run.cmd test`、`.\dev\run.cmd pack`）；交付后仍需在 WorkBuddy 5.13.2 中实机验证多轮交互、取消、PDF 视觉解析及 Word 打开副本核对。
+
+
+## 2026-12-22 · 16 DOCX 解析器优化与安全定位写回（对象遍历、双视图与副本复查）
+
+- **目标与分支**　针对真实 Word 文档中正文与表格包裹在内容控件、自定义命名页脚漏读及读/写位置映射漂移等问题，在工作台 `openspec/changes/docx-parser-optimization/` 下按 `turbo` 模式于功能分支 `feature/20261222-docx-parser`（基于 `8dbf921`）完成全部 7 项任务与独立集中审查。
+- **已实现能力**　保持 Python 3.10+ 标准库与 7 文件打包清单不变：
+  - `scripts/docx_reader.py`：提供共享遍历 `iter_document_nodes(root)`，按存储顺序展开内容控件、`AlternateContent` 有效分支与插入修订，保留嵌套表格父表标识与行列跨度，宿主段落不重复拼接文本框文字；按节关系安全解析自定义命名页眉页脚（支持 default/first/even 继承、忽略孤立部件、拒绝外部及越界路径），新增脚注/尾注/批注独立作用域关联并排除分隔符；保留文字片段 `runs` 的 `raw`/`effective`/`direct_keys`/`sources` 与主题字体/颜色解析；提供 `read`（`--view compact`，有效格式去重计数、报告 100 字预览）与 `read_detail`（`--view detail --ids ...`，去重保序返回全文及来源），同时完整保留旧入口 `read_docx` 五键视图、400 字预览与分块能力；独立走查输出 `success`/`partial`/`failed` 三态与 0/2/1 退出码。
+  - `scripts/report.py` 与 `SKILL.md`：`_map_document_paragraphs` 与 `_collect_body_sequence` 复用 `docx_reader.iter_document_nodes`，消除跨容器定位漂移；`_compute_v2_revision` 绑定 `LOCATOR_VERSION` 拒绝旧令牌；写回同步清理冲突的主题字体与主题颜色属性，不改 `word/styles.xml`；透传 `status`/`warnings`，`failed` 或无安全目标拒写，`partial` 混选仅改安全项并报告跳过原因；临时内存副本逐字节校验全部非主文档部件（含自定义页脚与未知部件）、主文档未知元素与删除空段后的存活顺序，通过后独占写入新文件。
+  - 测试套件：新增 `dev/tests/test_docx_objects.py`（29 项用例覆盖 Traversal/Parts/Runs/Views/Status），扩展 `dev/tests/test_report_v2.py`（5 项跨容器定位、旧令牌、部分成功、存活顺序与篡改复查用例）与 `dev/tests/test_tools.py`（5 项不同工作目录解包读取、非法编号、旧入口与 7 文件清单核验用例）。
+- **实际验证**　`python3 -m compileall -q dev/haut-report-assistant/scripts dev/tests` 退出 0；`python3 dev/tools.py pack` 全量运行 80 项单元测试全部通过（`Ran 80 tests in 3.139s - OK`）且 7 文件 zip 清单与 CRC 校验通过；`printf '\n' | python3 dev/tools.py demo` 正常展示并取消退出（退出 0）；独立审查子代理集中审查全部维度通过（0 Critical/Important/DESIGN_ISSUE）。
+- **未验证项**　尚未在 WorkBuddy 客户端中实机验证 `--view compact` / `--view detail` 协作流程、取消与多轮交互，尚未在 Microsoft Word / WPS 中打开修改后的真实复杂文档核对视觉排版与渲染效果，且未在 Windows 环境实测 `.doc` 自动调用 Word COM 转换路径。
