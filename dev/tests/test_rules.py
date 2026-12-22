@@ -1,10 +1,12 @@
 import ast
+import copy
 import json
 import re
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1] / "haut-report-assistant"
 SCRIPTS = ROOT / "scripts"
@@ -356,3 +358,650 @@ class TestRulesTask3(unittest.TestCase):
         self.assertEqual(len(conflict_bool_int["conflicts"]), 1)
         self.assertEqual(conflict_bool_int["conflicts"][0]["reason"], "explicit_conflict")
         self.assertNotIn("bold", conflict_bool_int["objects"].get("heading_1", {}).get("format", {}))
+
+    def test_load_full_blank_template_preserves_bytes_and_roundtrip(self):
+        template_path = ROOT / "references" / "format-template.json"
+        before_bytes = template_path.read_bytes()
+        loaded = rules.load_rules(template_path)
+        self.assertEqual(set(loaded.keys()), {"objects", "evidences", "conflicts"})
+        self.assertEqual(len(loaded["objects"]), 55)
+        self.assertEqual(loaded["evidences"], [])
+        self.assertEqual(loaded["conflicts"], [])
+        self.assertIsNone(loaded["objects"]["body"]["format"]["size_pt"])
+        self.assertEqual(rules._validate_v2_doc(loaded), loaded)
+        self.assertEqual(template_path.read_bytes(), before_bytes)
+
+    def test_validate_v2_doc_accepts_blanks_zeros_false_and_extensions(self):
+        doc = {
+            "objects": {
+                "body": {
+                    "format": {
+                        "size_pt": 12,
+                        "bold": False,
+                        "space_before": 0,
+                        "font_zh": None,
+                        "size_ppt": 14,
+                    },
+                    "constraints": {},
+                },
+                "heading_1": {},
+                "custom_callout": {
+                    "format": {"border_style": "dashed", "padding_px": None},
+                    "constraints": {"custom_rule": True},
+                },
+            },
+            "evidences": [
+                _ev("e1", "body", "format", "size_pt", 12, "小四"),
+                _ev("e2", "body", "format", "size_ppt", 14, "扩展字段"),
+                _ev("e3", "custom_callout", "format", "border_style", "dashed", "虚线框"),
+            ],
+            "conflicts": [],
+        }
+        validated = rules._validate_v2_doc(doc)
+        self.assertEqual(validated, doc)
+        self.assertIs(validated["objects"]["body"]["format"]["bold"], False)
+        self.assertEqual(validated["objects"]["body"]["format"]["space_before"], 0)
+        self.assertIsNot(validated["objects"]["body"]["format"]["space_before"], False)
+        self.assertIsNone(validated["objects"]["body"]["format"]["font_zh"])
+        self.assertEqual(validated["objects"]["body"]["format"]["size_ppt"], 14)
+        self.assertEqual(validated["objects"]["body"]["format"]["size_pt"], 12)
+        self.assertEqual(validated["objects"]["heading_1"], {})
+        self.assertEqual(validated["objects"]["custom_callout"]["format"]["border_style"], "dashed")
+        # 严格执行词表与 resolve_rules 保护未被放宽
+        self.assertEqual(len(rules.OBJECT_CATALOG), 55)
+        self.assertNotIn("custom_callout", rules.OBJECT_CATALOG)
+        self.assertNotIn("size_ppt", rules.FORMAT_KEYS)
+        with self.assertRaises(ValueError):
+            rules.resolve_rules([_ev("x1", "custom_callout", "format", "border_style", "dashed", "x")])
+
+    def test_load_rules_rejects_invalid_known_values_with_path_and_accepts_boundary_sizes(self):
+        # 合法边界字号：1、10.5、1638
+        for valid_size in (1, 10.5, 1638):
+            with self.subTest(valid_size=valid_size):
+                p = self._write_json(
+                    f"valid_sz_{valid_size}.json",
+                    {
+                        "objects": {"body": {"format": {"size_pt": valid_size}}},
+                        "evidences": [_ev("e1", "body", "format", "size_pt", valid_size, str(valid_size))],
+                        "conflicts": [],
+                    },
+                )
+                loaded = rules.load_rules(p)
+                self.assertEqual(loaded["objects"]["body"]["format"]["size_pt"], valid_size)
+
+        # 非法字号、字符串加粗与非法分组必须抛 ValueError 且带字段路径
+        bad_cases = [
+            (
+                {"objects": {"body": {"format": {"size_pt": 0}}}, "evidences": [], "conflicts": []},
+                "objects.body.format.size_pt",
+            ),
+            (
+                {"objects": {"body": {"format": {"size_pt": 1638.5}}}, "evidences": [], "conflicts": []},
+                "objects.body.format.size_pt",
+            ),
+            (
+                {"objects": {"body": {"format": {"size_pt": 12.25}}}, "evidences": [], "conflicts": []},
+                "objects.body.format.size_pt",
+            ),
+            (
+                {"objects": {"body": {"format": {"bold": "false"}}}, "evidences": [], "conflicts": []},
+                "objects.body.format.bold",
+            ),
+            (
+                {"objects": {"body": {"extra_group": {"size_pt": 12}}}, "evidences": [], "conflicts": []},
+                "objects.body",
+            ),
+        ]
+        for idx, (payload, expected_path) in enumerate(bad_cases):
+            with self.subTest(bad_case=expected_path, idx=idx):
+                p = self._write_json(f"bad_v2_{idx}.json", payload)
+                with self.assertRaises(ValueError) as ctx:
+                    rules.load_rules(p)
+                self.assertIn(expected_path, str(ctx.exception))
+
+    def test_load_rules_single_read_routing_and_duplicate_or_dangling_refs(self):
+        demo_path = ROOT / "references" / "demo.json"
+        v2_path = self._write_json(
+            "v2_single_read.json",
+            {
+                "objects": {"body": {"format": {"size_pt": 12}}},
+                "evidences": [_ev("e1", "body", "format", "size_pt", 12, "小四")],
+                "conflicts": [],
+            },
+        )
+
+        # 旧演示路径：读文件 1 次，调用 _validate_v2_doc 0 次
+        real_read_text = Path.read_text
+        with mock.patch.object(Path, "read_text", autospec=True, wraps=real_read_text) as spy_read, \
+             mock.patch.object(rules, "_validate_v2_doc", wraps=rules._validate_v2_doc) as spy_val:
+            res_v1 = rules.load_rules(demo_path)
+            self.assertEqual(spy_read.call_count, 1)
+            self.assertEqual(spy_val.call_count, 0)
+            self.assertEqual(res_v1["objects"]["body"]["format"]["size_pt"], 12)
+
+        # 标准三段式路径：读文件 1 次，调用 _validate_v2_doc 1 次
+        with mock.patch.object(Path, "read_text", autospec=True, wraps=real_read_text) as spy_read, \
+             mock.patch.object(rules, "_validate_v2_doc", wraps=rules._validate_v2_doc) as spy_val:
+            res_v2 = rules.load_rules(v2_path)
+            self.assertEqual(spy_read.call_count, 1)
+            self.assertEqual(spy_val.call_count, 1)
+            self.assertEqual(res_v2["objects"]["body"]["format"]["size_pt"], 12)
+
+        # 重复证据 ID、自引用、悬空 overridden_by 与悬空 conflict evidence_id 均拒绝加载
+        ref_bad_docs = [
+            {
+                "objects": {},
+                "evidences": [
+                    _ev("dup", "body", "format", "size_pt", 12, "12"),
+                    _ev("dup", "heading_1", "format", "size_pt", 15, "15"),
+                ],
+                "conflicts": [],
+            },
+            {
+                "objects": {},
+                "evidences": [_ev("e1", "body", "format", "size_pt", 12, "12", overridden_by="e1")],
+                "conflicts": [],
+            },
+            {
+                "objects": {},
+                "evidences": [_ev("e1", "body", "format", "size_pt", 12, "12", overridden_by="missing")],
+                "conflicts": [],
+            },
+            {
+                "objects": {},
+                "evidences": [_ev("e1", "body", "format", "size_pt", 12, "12")],
+                "conflicts": [
+                    {
+                        "id": "cf-1",
+                        "object_id": "body",
+                        "section": "format",
+                        "key": "size_pt",
+                        "reason": "explicit_conflict",
+                        "candidates": [
+                            {
+                                "evidence_id": "missing_ev",
+                                "value": 10.5,
+                                "raw": "五号",
+                                "origin": "explicit",
+                                "source": "F1.docx",
+                                "locator": "p:1",
+                            }
+                        ],
+                    }
+                ],
+            },
+        ]
+        for idx, payload in enumerate(ref_bad_docs):
+            with self.subTest(ref_bad=idx):
+                p = self._write_json(f"ref_bad_{idx}.json", payload)
+                with self.assertRaises(ValueError):
+                    rules.load_rules(p)
+
+    def test_prepare_rules_explicit_priority_implicit_fallback_and_unit_equivalence(self):
+        doc = {
+            "objects": {
+                "heading_1": {"format": {"size_pt": 15}},
+                "body": {
+                    "format": {
+                        "font_zh": "宋体",
+                        "space_before": 0,
+                        "left_indent": {"cm": 2},
+                        "line_spacing": {"exact_pt": 20},
+                    }
+                },
+            },
+            "evidences": [
+                _ev("h1-exp", "heading_1", "format", "size_pt", 15, "小三", "explicit", "F10.docx", "p:97"),
+                _ev("h1-imp", "heading_1", "format", "size_pt", 12, "自身12磅", "implicit", "F10.docx", "p:97"),
+                _ev("b-font-imp", "body", "format", "font_zh", "宋体", "实测宋体", "implicit", "F10.docx", "p:94"),
+                _ev("b-sb-exp", "body", "format", "space_before", {"pt": 0}, "段前0磅", "explicit", "F06.pdf", "第1页"),
+                _ev(
+                    "b-li-exp",
+                    "body",
+                    "format",
+                    "left_indent",
+                    {"unit": "cm", "value": 2.0},
+                    "左缩进2厘米",
+                    "explicit",
+                    "F06.pdf",
+                    "第1页",
+                ),
+                _ev(
+                    "b-ls-exp",
+                    "body",
+                    "format",
+                    "line_spacing",
+                    {"type": "exact", "pt": 20.0},
+                    "固定值20磅",
+                    "explicit",
+                    "F06.pdf",
+                    "第1页",
+                ),
+            ],
+            "conflicts": [],
+        }
+
+        res = rules.prepare_rules(doc)
+        self.assertEqual(set(res.keys()), {"effective", "raw", "diagnostics", "skipped"})
+        self.assertEqual(res["diagnostics"], [])
+        self.assertEqual(res["skipped"], [])
+        self.assertEqual(res["effective"]["conflicts"], [])
+
+        # 完整生效字段集合断言：说明 15 磅覆盖实测 12 磅；仅实测生效；单位等价通过
+        self.assertEqual(
+            res["effective"]["objects"],
+            {
+                "heading_1": {"format": {"size_pt": 15}},
+                "body": {
+                    "format": {
+                        "font_zh": "宋体",
+                        "space_before": 0,
+                        "left_indent": {"cm": 2},
+                        "line_spacing": {"exact_pt": 20},
+                    }
+                },
+            },
+        )
+
+        # 保留两项证据及原始定位信息，并写入正确 overridden_by
+        ev_map = {e["id"]: e for e in res["effective"]["evidences"]}
+        self.assertEqual(set(ev_map.keys()), {"h1-exp", "h1-imp", "b-font-imp", "b-sb-exp", "b-li-exp", "b-ls-exp"})
+        self.assertIsNone(ev_map["h1-exp"]["overridden_by"])
+        self.assertEqual(ev_map["h1-imp"]["overridden_by"], "h1-exp")
+        self.assertEqual(ev_map["h1-imp"]["source"], "F10.docx")
+        self.assertEqual(ev_map["h1-imp"]["locator"], "p:97")
+        self.assertEqual(ev_map["h1-imp"]["raw"], "自身12磅")
+        self.assertIsNone(ev_map["b-font-imp"]["overridden_by"])
+
+        # 原始表与生效文档相互独立
+        raw_ev_map = {e["id"]: e for e in res["raw"]["evidences"]}
+        self.assertIsNone(raw_ev_map["h1-imp"]["overridden_by"])
+        self.assertIsNot(res["raw"], res["effective"])
+
+    def test_prepare_rules_rejects_missing_evidence_locator_mismatch_cross_object_and_bool_zero(self):
+        doc = {
+            "objects": {
+                "heading_1": {
+                    "format": {
+                        "size_pt": 15,
+                        "font_zh": "黑体",
+                    }
+                },
+                "heading_2": {
+                    "format": {
+                        "size_pt": 14,
+                        "font_zh": "黑体",
+                        "alignment": "left",
+                    }
+                },
+                "heading_3": {
+                    "format": {
+                        "bold": False,
+                    }
+                },
+                "body": {
+                    "format": {
+                        "size_pt": 12,
+                        "font_zh": "黑体",
+                        "bold": False,
+                        "space_before": 0,
+                    }
+                },
+            },
+            "evidences": [
+                # 有据有效字段
+                _ev("e-h1-sz", "heading_1", "format", "size_pt", 15, "小三", "explicit", "F10.docx", "p:97"),
+                _ev("e-h1-fz", "heading_1", "format", "font_zh", "黑体", "黑体", "explicit", "F10.docx", "p:97"),
+                _ev("e-h3-bold", "heading_3", "format", "bold", False, "不加粗", "explicit", "F10.docx", "p:148"),
+                _ev("e-b-sb", "body", "format", "space_before", 0, "段前0", "explicit", "F10.docx", "p:94"),
+                # 缺定位（空字符串 locator）与缺来源（None source）
+                _ev("e-h2-fz", "heading_2", "format", "font_zh", "黑体", "黑体", "explicit", "F10.docx", ""),
+                _ev("e-h2-align", "heading_2", "format", "alignment", "left", "左对齐", "explicit", None, "p:102"),
+                # 填值不符：objects 填 12 磅，唯一证据为 10.5 磅
+                _ev("e-b-sz", "body", "format", "size_pt", 10.5, "五号", "explicit", "F06.pdf", "第1页"),
+                # 布尔 false 对数值 0：严禁互相作证
+                _ev("e-b-bold-zero", "body", "format", "bold", 0, "0", "explicit", "F06.pdf", "第1页"),
+            ],
+            "conflicts": [],
+        }
+
+        res = rules.prepare_rules(doc)
+
+        # 仅有完整有效证据且值严格一致的字段保留生效
+        self.assertEqual(
+            res["effective"]["objects"],
+            {
+                "heading_1": {"format": {"size_pt": 15, "font_zh": "黑体"}},
+                "heading_3": {"format": {"bold": False}},
+                "body": {"format": {"space_before": 0}},
+            },
+        )
+        self.assertIs(res["effective"]["objects"]["heading_3"]["format"]["bold"], False)
+        self.assertIsNot(res["effective"]["objects"]["body"]["format"]["space_before"], False)
+        self.assertEqual(res["skipped"], [])
+
+        diag_by_path = {item["path"]: item for item in res["diagnostics"]}
+        self.assertEqual(
+            set(diag_by_path.keys()),
+            {
+                "heading_2.format.size_pt",
+                "heading_2.format.font_zh",
+                "heading_2.format.alignment",
+                "body.format.size_pt",
+                "body.format.font_zh",
+                "body.format.bold",
+            },
+        )
+        # 缺证与跨对象借证均报 missing_evidence
+        self.assertEqual(diag_by_path["heading_2.format.size_pt"]["reason"], "missing_evidence")
+        self.assertEqual(diag_by_path["body.format.font_zh"]["reason"], "missing_evidence")
+        # 缺 locator / 缺 source 均报 missing_source_or_locator
+        self.assertEqual(diag_by_path["heading_2.format.font_zh"]["reason"], "missing_source_or_locator")
+        self.assertEqual(diag_by_path["heading_2.format.alignment"]["reason"], "missing_source_or_locator")
+        # 填值不符与 false 对 0 均报 evidence_value_mismatch
+        self.assertEqual(diag_by_path["body.format.size_pt"]["reason"], "evidence_value_mismatch")
+        self.assertEqual(diag_by_path["body.format.size_pt"]["expected"], 12)
+        self.assertEqual(diag_by_path["body.format.size_pt"]["resolved"], 10.5)
+        self.assertEqual(diag_by_path["body.format.bold"]["reason"], "evidence_value_mismatch")
+        self.assertIs(diag_by_path["body.format.bold"]["expected"], False)
+        self.assertEqual(diag_by_path["body.format.bold"]["resolved"], 0)
+        self.assertIs(type(diag_by_path["body.format.bold"]["resolved"]), int)
+
+    def test_prepare_rules_preserves_conflicts_and_blocks_object_override(self):
+        doc = {
+            "objects": {
+                "table_text": {"format": {"size_pt": 12}},
+                "toc_title": {"format": {"size_pt": 16}},
+                "heading_1": {"format": {"font_zh": "黑体"}},
+                "body": {"format": {"size_pt": 12}},
+            },
+            "evidences": [
+                # 两处同级实测 12 和 10.5
+                _ev("tab-imp-1", "table_text", "format", "size_pt", 12, "小四", "implicit", "F11.doc", "表1"),
+                _ev("tab-imp-2", "table_text", "format", "size_pt", 10.5, "五号", "implicit", "F14.doc", "表2"),
+                # 同级明文矛盾 16 和 15
+                _ev("toc-exp-1", "toc_title", "format", "size_pt", 16, "三号", "explicit", "F01.docx", "p:72"),
+                _ev("toc-exp-2", "toc_title", "format", "size_pt", 15, "小三", "explicit", "F07.pdf", "第1页"),
+                # 原始 conflicts 已存在同键冲突，即使 objects 手填值与单条证据一致也不得覆盖
+                _ev("h1-font-1", "heading_1", "format", "font_zh", "黑体", "黑体", "explicit", "F01.docx", "p:10"),
+                _ev("h1-font-2", "heading_1", "format", "font_zh", "宋体", "宋体", "implicit", "F02.docx", "p:12"),
+                # 无关有效字段保持生效
+                _ev("body-sz", "body", "format", "size_pt", 12, "小四", "explicit", "F06.pdf", "第1页"),
+            ],
+            "conflicts": [
+                {
+                    "id": "cf-manual-h1-font",
+                    "object_id": "heading_1",
+                    "section": "format",
+                    "key": "font_zh",
+                    "reason": "explicit_conflict",
+                    "candidates": [
+                        {
+                            "evidence_id": "h1-font-1",
+                            "value": "黑体",
+                            "raw": "黑体",
+                            "origin": "explicit",
+                            "source": "F01.docx",
+                            "locator": "p:10",
+                        },
+                        {
+                            "evidence_id": "h1-font-2",
+                            "value": "宋体",
+                            "raw": "宋体",
+                            "origin": "implicit",
+                            "source": "F02.docx",
+                            "locator": "p:12",
+                        },
+                    ],
+                }
+            ],
+        }
+
+        res = rules.prepare_rules(doc)
+
+        # 冲突字段均不生效，只有无关有效字段 body.format.size_pt 生效
+        self.assertEqual(res["effective"]["objects"], {"body": {"format": {"size_pt": 12}}})
+
+        cf_by_key = {(c["object_id"], c["section"], c["key"]): c for c in res["effective"]["conflicts"]}
+        self.assertEqual(
+            set(cf_by_key.keys()),
+            {
+                ("table_text", "format", "size_pt"),
+                ("toc_title", "format", "size_pt"),
+                ("heading_1", "format", "font_zh"),
+            },
+        )
+        # 保留候选来源与定位
+        tab_cands = {(c["evidence_id"], c["source"], c["locator"], c["raw"]) for c in cf_by_key[("table_text", "format", "size_pt")]["candidates"]}
+        self.assertEqual(
+            tab_cands,
+            {
+                ("tab-imp-1", "F11.doc", "表1", "小四"),
+                ("tab-imp-2", "F14.doc", "表2", "五号"),
+            },
+        )
+        toc_cands = {(c["evidence_id"], c["source"], c["locator"], c["raw"]) for c in cf_by_key[("toc_title", "format", "size_pt")]["candidates"]}
+        self.assertEqual(
+            toc_cands,
+            {
+                ("toc-exp-1", "F01.docx", "p:72", "三号"),
+                ("toc-exp-2", "F07.pdf", "第1页", "小三"),
+            },
+        )
+        self.assertEqual(cf_by_key[("heading_1", "format", "font_zh")]["id"], "cf-manual-h1-font")
+
+        diag_by_path = {item["path"]: item for item in res["diagnostics"]}
+        self.assertEqual(
+            set(diag_by_path.keys()),
+            {"table_text.format.size_pt", "toc_title.format.size_pt", "heading_1.format.font_zh"},
+        )
+        for path in ("table_text.format.size_pt", "toc_title.format.size_pt", "heading_1.format.font_zh"):
+            self.assertEqual(diag_by_path[path]["reason"], "conflict")
+            self.assertEqual(diag_by_path[path]["conflict_reason"], "explicit_conflict")
+        self.assertEqual(diag_by_path["heading_1.format.font_zh"]["conflict_id"], "cf-manual-h1-font")
+
+    def test_prepare_rules_handles_ambiguous_inferred_blanks_and_unknown_extensions(self):
+        doc = {
+            "objects": {
+                "heading_2": {
+                    "format": {
+                        "space_before": 0,
+                        "space_after": 0,
+                    }
+                },
+                "figure": {
+                    "constraints": {
+                        "starts_new_page": True,
+                    }
+                },
+                "body": {
+                    "format": {
+                        "size_pt": 12,
+                        "font_en": None,
+                        "size_ppt": 14,
+                    }
+                },
+                "custom_box": {
+                    "format": {
+                        "border_style": "dashed",
+                        "padding_px": None,
+                    }
+                },
+            },
+            "evidences": [
+                # 歧义：raw 为 "—" 或 value 为 None
+                _ev("amb-dash", "heading_2", "format", "space_before", None, "—", "explicit", "F06.pdf", "第1页"),
+                _ev("amb-none", "heading_2", "format", "space_after", None, "待确认", "explicit", "F06.pdf", "第1页"),
+                # 未确认推断
+                _ev("inf-fig", "figure", "constraints", "starts_new_page", True, "推测另起页", "inferred", "F05.pdf", "第2页"),
+                # 删除键（heading_4 不在 objects）与置 null（body.format.font_en=None）保留证据，不得重新激活
+                _ev("del-h4", "heading_4", "format", "size_pt", 12, "小四", "explicit", "F10.docx", "p:160"),
+                _ev("null-en", "body", "format", "font_en", "Times New Roman", "新罗马", "explicit", "F10.docx", "p:94"),
+                # 有效字段与扩展证据
+                _ev("ok-body-sz", "body", "format", "size_pt", 12, "小四", "explicit", "F10.docx", "p:94"),
+                _ev("ext-key", "body", "format", "size_ppt", 14, "扩展字号", "explicit", "F99.docx", "p:1"),
+                _ev("ext-obj", "custom_box", "format", "border_style", "dashed", "虚线框", "explicit", "F99.docx", "p:2"),
+            ],
+            "conflicts": [],
+        }
+
+        res = rules.prepare_rules(doc)
+
+        # 仅有 body.format.size_pt 生效；歧义、推断、删除键、null 键、未知扩展均不生效
+        self.assertEqual(res["effective"]["objects"], {"body": {"format": {"size_pt": 12}}})
+        self.assertNotIn("heading_4", res["effective"]["objects"])
+        self.assertNotIn("font_en", res["effective"]["objects"]["body"]["format"])
+        self.assertNotIn("size_ppt", res["effective"]["objects"]["body"]["format"])
+        self.assertNotIn("custom_box", res["effective"]["objects"])
+
+        # 歧义与未确认推断均保留冲突
+        cf_by_key = {(c["object_id"], c["section"], c["key"]): c for c in res["effective"]["conflicts"]}
+        self.assertEqual(
+            set(cf_by_key.keys()),
+            {
+                ("heading_2", "format", "space_before"),
+                ("heading_2", "format", "space_after"),
+                ("figure", "constraints", "starts_new_page"),
+            },
+        )
+        self.assertEqual(cf_by_key[("heading_2", "format", "space_before")]["reason"], "ambiguous_value")
+        self.assertEqual(cf_by_key[("heading_2", "format", "space_after")]["reason"], "ambiguous_value")
+        self.assertEqual(cf_by_key[("figure", "constraints", "starts_new_page")]["reason"], "inferred_unconfirmed")
+
+        # 未知对象与未知属性（仅非空项）出现在 skipped 与 diagnostics 中
+        skipped_by_path = {item["path"]: item for item in res["skipped"]}
+        self.assertEqual(set(skipped_by_path.keys()), {"custom_box.format.border_style", "body.format.size_ppt"})
+        self.assertEqual(skipped_by_path["custom_box.format.border_style"]["reason"], "unknown_object")
+        self.assertEqual(skipped_by_path["custom_box.format.border_style"]["value"], "dashed")
+        self.assertEqual(skipped_by_path["body.format.size_ppt"]["reason"], "unknown_key")
+        self.assertEqual(skipped_by_path["body.format.size_ppt"]["value"], 14)
+
+        diag_by_path = {item["path"]: item for item in res["diagnostics"]}
+        self.assertEqual(
+            set(diag_by_path.keys()),
+            {
+                "heading_2.format.space_before",
+                "heading_2.format.space_after",
+                "figure.constraints.starts_new_page",
+                "custom_box.format.border_style",
+                "body.format.size_ppt",
+            },
+        )
+        self.assertEqual(diag_by_path["custom_box.format.border_style"]["reason"], "unknown_object")
+        self.assertEqual(diag_by_path["body.format.size_ppt"]["reason"], "unknown_key")
+        self.assertEqual(diag_by_path["figure.constraints.starts_new_page"]["conflict_reason"], "inferred_unconfirmed")
+
+        # 原始文档完整保留扩展与 null
+        self.assertEqual(res["raw"]["objects"]["custom_box"]["format"]["border_style"], "dashed")
+        self.assertEqual(res["raw"]["objects"]["body"]["format"]["size_ppt"], 14)
+        self.assertIsNone(res["raw"]["objects"]["body"]["format"]["font_en"])
+
+    def test_prepare_rules_batches_resolve_rules_once_filters_unknowns_and_is_idempotent(self):
+        doc = {
+            "objects": {
+                "heading_1": {"format": {"size_pt": 15}},
+                "table_text": {"format": {"size_pt": 12}},
+                "body": {"format": {"size_pt": 12, "size_ppt": 14}},
+                "custom_box": {"format": {"border_style": "dashed"}},
+            },
+            "evidences": [
+                _ev("h1-exp", "heading_1", "format", "size_pt", 15, "小三", "explicit", "F10.docx", "p:97"),
+                _ev("h1-imp", "heading_1", "format", "size_pt", 12, "12磅", "implicit", "F10.docx", "p:97"),
+                _ev("tab-1", "table_text", "format", "size_pt", 12, "小四", "implicit", "F11.doc", "表1"),
+                _ev("tab-2", "table_text", "format", "size_pt", 10.5, "五号", "implicit", "F14.doc", "表2"),
+                # 缺定位证据与未知扩展证据均不得传入 resolve_rules
+                _ev("body-noloc", "body", "format", "size_pt", 12, "小四", "explicit", "F10.docx", ""),
+                _ev("ext-key", "body", "format", "size_ppt", 14, "扩展键", "explicit", "F99.docx", "p:1"),
+                _ev("ext-obj", "custom_box", "format", "border_style", "dashed", "虚线框", "explicit", "F99.docx", "p:2"),
+            ],
+            "conflicts": [
+                {
+                    "id": "cf-existing-tab",
+                    "object_id": "table_text",
+                    "section": "format",
+                    "key": "size_pt",
+                    "reason": "explicit_conflict",
+                    "candidates": [
+                        {
+                            "evidence_id": "tab-1",
+                            "value": 12,
+                            "raw": "小四",
+                            "origin": "implicit",
+                            "source": "F11.doc",
+                            "locator": "表1",
+                        }
+                    ],
+                }
+            ],
+        }
+        snapshot = copy.deepcopy(doc)
+
+        with mock.patch.object(rules, "resolve_rules", wraps=rules.resolve_rules) as spy_resolve:
+            res1 = rules.prepare_rules(doc)
+            self.assertEqual(spy_resolve.call_count, 1)
+            passed = spy_resolve.call_args[0][0]
+            passed_ids = [item["id"] for item in passed]
+            self.assertEqual(passed_ids, ["h1-exp", "h1-imp", "tab-1", "tab-2"])
+            for item in passed:
+                self.assertIn(item["object_id"], rules.OBJECT_CATALOG)
+                allowed = rules.FORMAT_KEYS if item["section"] == "format" else rules.CONSTRAINT_KEYS
+                self.assertIn(item["key"], allowed)
+
+        # 重复调用不改变原始输入 doc，且不重复追加同一冲突或候选
+        self.assertEqual(doc, snapshot)
+        res2 = rules.prepare_rules(doc)
+        self.assertEqual(doc, snapshot)
+        self.assertEqual(res2, res1)
+        self.assertEqual(len(res1["effective"]["conflicts"]), 1)
+        self.assertEqual(len(res1["effective"]["conflicts"][0]["candidates"]), 2)
+
+        # 对输出 effective 再次调用 prepare_rules 也不重复追加冲突
+        res3 = rules.prepare_rules(res1["effective"])
+        self.assertEqual(res3["effective"]["conflicts"], res1["effective"]["conflicts"])
+        self.assertEqual(res3["effective"]["objects"], res1["effective"]["objects"])
+
+        # 无任何可归并证据时，不调用 resolve_rules
+        only_unknown_doc = {
+            "objects": {"custom_box": {"format": {"border_style": "dashed"}}},
+            "evidences": [
+                _ev("ext-only", "custom_box", "format", "border_style", "dashed", "虚线框", "explicit", "F99.docx", "p:2"),
+            ],
+            "conflicts": [],
+        }
+        with mock.patch.object(rules, "resolve_rules", wraps=rules.resolve_rules) as spy_zero:
+            res_zero = rules.prepare_rules(only_unknown_doc)
+            self.assertEqual(spy_zero.call_count, 0)
+            self.assertEqual(res_zero["effective"]["objects"], {})
+            self.assertEqual(len(res_zero["skipped"]), 1)
+
+    def test_number_pattern_dict_gap_bool_count_and_ambiguous_evidence_sync(self):
+        # number_pattern 支持字典形式 regex / pattern
+        for pat_obj in ({"regex": r"^\d+\s+\S+"}, {"pattern": r"^第\d+章\s+\S+"}):
+            with self.subTest(pat_obj=pat_obj):
+                doc = {
+                    "objects": {"heading_1": {"constraints": {"number_pattern": pat_obj}}},
+                    "evidences": [_ev("np1", "heading_1", "constraints", "number_pattern", pat_obj, "编号正则")],
+                    "conflicts": [],
+                }
+                prep = rules.prepare_rules(doc)
+                self.assertEqual(prep["effective"]["objects"]["heading_1"]["constraints"]["number_pattern"], pat_obj)
+
+        # number_title_gap 字典 count 为布尔 False 必须拒绝，不按 0 放行
+        bad_gap_doc = {
+            "objects": {"heading_1": {"constraints": {"number_title_gap": {"type": "space", "count": False}}}},
+            "evidences": [],
+            "conflicts": [],
+        }
+        with self.assertRaises(ValueError):
+            rules._validate_v2_doc(bad_gap_doc)
+
+        # 歧义证据规范化后的 None 同步回 effective["evidences"]
+        amb_doc = {
+            "objects": {"heading_2": {"format": {"space_before": 0}}},
+            "evidences": [_ev("amb-sync", "heading_2", "format", "space_before", 0, "—")],
+            "conflicts": [],
+        }
+        prep_amb = rules.prepare_rules(amb_doc)
+        self.assertNotIn("heading_2", prep_amb["effective"]["objects"])
+        ev_map = {e["id"]: e for e in prep_amb["effective"]["evidences"]}
+        self.assertIsNone(ev_map["amb-sync"]["value"])
